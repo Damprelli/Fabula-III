@@ -136,17 +136,9 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------------ play
     private void OnPlay(object sender, RoutedEventArgs e)
     {
-        var start = new ProcessStartInfo(_layout.ExePath)
-        {
-            WorkingDirectory = _layout.BuildDir,
-            UseShellExecute = false,
-        };
-        start.ArgumentList.Add($"--game_data_root={_layout.GameDir}");
-        foreach (string argument in _settings.ToArguments()) start.ArgumentList.Add(argument);
-        start.ArgumentList.Add("--log_file=fable_3.log");
         try
         {
-            Process.Start(start);
+            GameRunner.Start(_layout, _settings).Dispose();
             WindowState = WindowState.Minimized;
         }
         catch (Exception ex)
@@ -273,6 +265,10 @@ public partial class MainWindow : Window
         Toolchain tools = _tools;
         await RunTaskAsync("Done. The game is ready to play.",
                            cancel => new GameBuilder(_layout, tools, ReportProgress).BuildAsync(cancel));
+        if (_layout.IsGameBuilt && !File.Exists(GameRunner.DesktopShortcutPath))
+        {
+            try { GameRunner.CreateDesktopShortcut(); } catch (Exception) { /* optional */ }
+        }
     }
 
     private void OnOpenLog(object sender, RoutedEventArgs e)
@@ -291,6 +287,9 @@ public partial class MainWindow : Window
         OptExclusive.IsEnabled = _settings.Fullscreen;
         foreach (RadioButton chip in AnisoPanel.Children.OfType<RadioButton>())
             chip.IsChecked = int.Parse((string)chip.Tag) == _settings.Anisotropic;
+        foreach (RadioButton chip in SavePanel.Children.OfType<RadioButton>())
+            chip.IsChecked = (string)chip.Tag == _settings.SaveMode;
+        SavePathText.Text = _settings.SaveRoot(_layout);
         _loadingSettings = false;
     }
 
@@ -309,6 +308,77 @@ public partial class MainWindow : Window
         if (_loadingSettings) return;
         _settings.Anisotropic = int.Parse((string)((RadioButton)sender).Tag);
         SaveSettings();
+    }
+
+    private void OnSaveModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        string mode = (string)((RadioButton)sender).Tag;
+        string oldRoot = _settings.SaveRoot(_layout);
+        string? custom = _settings.CustomSavePath;
+        if (mode == "custom")
+        {
+            var dialog = new OpenFolderDialog { Title = "Choose the folder for your Fable III saves" };
+            if (dialog.ShowDialog(this) != true)
+            {
+                LoadSettingsIntoUi();  // back to the previous choice
+                return;
+            }
+            custom = Path.Combine(dialog.FolderName, "fable_3");
+        }
+        var next = new LauncherSettings { SaveMode = mode, CustomSavePath = custom };
+        string newRoot = next.SaveRoot(_layout);
+        if (!string.Equals(Path.GetFullPath(oldRoot), Path.GetFullPath(newRoot), StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(oldRoot) && Directory.EnumerateFileSystemEntries(oldRoot).Any() &&
+            (!Directory.Exists(newRoot) || !Directory.EnumerateFileSystemEntries(newRoot).Any()) &&
+            MessageBox.Show(this, $"Copy your current saves to the new folder?\n\nFrom: {oldRoot}\nTo: {newRoot}",
+                            AppName, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        {
+            try
+            {
+                CopyDirectory(oldRoot, newRoot);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Could not copy the saves:\n{ex.Message}", AppName,
+                                MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        _settings.SaveMode = mode;
+        _settings.CustomSavePath = custom;
+        SavePathText.Text = newRoot;
+        SaveSettings();
+    }
+
+    private static void CopyDirectory(string from, string to)
+    {
+        foreach (string dir in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)), overwrite: false);
+    }
+
+    private void OnOpenSaves(object sender, RoutedEventArgs e)
+    {
+        string root = _settings.SaveRoot(_layout);
+        Directory.CreateDirectory(root);
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{root}\"") { UseShellExecute = true });
+    }
+
+    private void OnShortcut(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            GameRunner.CreateDesktopShortcut();
+            MessageBox.Show(this, "The shortcut \"Fable III Recompiled\" is on your desktop.", AppName,
+                            MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not create the shortcut:\n{ex.Message}", AppName,
+                            MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void SaveSettings()

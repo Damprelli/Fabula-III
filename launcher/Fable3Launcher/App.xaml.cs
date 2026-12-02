@@ -15,6 +15,14 @@ public partial class App : Application
             Shutdown(code);
             return;
         }
+        if (e.Args.Contains("--play"))
+        {
+            // RecompLauncher's start step: run the game, no window, pass its exit code on.
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            int code = await Task.Run(GameRunner.Play);
+            Shutdown(code);
+            return;
+        }
         new MainWindow().Show();
     }
 }

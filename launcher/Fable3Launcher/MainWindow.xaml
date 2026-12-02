@@ -1,7 +1,7 @@
 <Window x:Class="Fable3Launcher.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Fable III Recompiled" Width="1040" Height="700"
+        Title="Fable III Recompiled" Width="1040" Height="760"
         WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize"
         WindowStyle="None" Background="{StaticResource Ink}"
         Foreground="{StaticResource Parchment}" FontFamily="{StaticResource Sans}"
@@ -286,6 +286,25 @@
               </WrapPanel>
               <TextBlock Text="Anisotropic filtering keeps ground textures sharp at shallow angles."
                          FontSize="12" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,16,0,0">
+            <StackPanel>
+              <TextBlock Text="SAVES" Style="{StaticResource Eyebrow}"/>
+              <WrapPanel x:Name="SavePanel">
+                <RadioButton Content="Documents" Tag="documents" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+                <RadioButton Content="Game folder" Tag="portable" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+                <RadioButton x:Name="SaveCustomChip" Content="Custom…" Tag="custom" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+              </WrapPanel>
+              <Grid Margin="0,10,0,0">
+                <TextBlock x:Name="SavePathText" FontSize="12" Foreground="{StaticResource Muted}"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,260,0"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button Content="Open folder" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnOpenSaves"/>
+                  <Button Content="Desktop shortcut" Style="{StaticResource GhostButton}" Padding="12,5"
+                          Margin="8,0,0,0" Click="OnShortcut" ToolTip="Create a desktop shortcut to this launcher"/>
+                </StackPanel>
+              </Grid>
             </StackPanel>
           </Border>
         </StackPanel>
