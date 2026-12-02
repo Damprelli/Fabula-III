@@ -1,0 +1,39 @@
+# Fable III recomp - runtime settings (SDK cvars), read at start-up from the
+# folder of fable_3.exe (the build copies this file there).
+# Command-line flags override these.
+#
+# GPU settings follow Xenia Canary 8db8b2e's defaults, with the Fable II-only
+# shortcuts of the SDK fork turned off, so GPU behaviour matches Xenia.
+
+# --- Shared with Xenia: Xenia's defaults --------------------------------------
+anisotropic_override = -1
+clear_memory_page_state = false
+gpu_allow_invalid_fetch_constants = true
+non_seamless_cube_map = true
+primitive_processor_cache_min_indices = 4096
+readback_resolve_half_pixel_offset = false
+readback_resolve = "none"
+
+# --- Differs from Xenia: memexport readback on ---------------------------------
+# Fable III transforms object bounding boxes on the GPU (memexport) and culls on
+# the CPU with the result. Without readback the world and characters stop being
+# drawn past the castle bridge (Xenia 8db8b2e with its default does the same).
+# The SDK copies back only the bytes each draw changed, as Xenia does.
+# Known side effect (also in Xenia): some lightmap blocks show bright green.
+readback_memexport = true
+
+# --- Fork-only shortcuts: off (Xenia has none of these) -----------------------
+dxbc_clamp_relative_float_constants = false
+readback_memexport_fast = false
+direct_host_resolve = false
+skip_depth_clear_transfers = false
+terrain_tess_cpu = false
+skinning_cpu = false
+
+# --- Occlusion queries --------------------------------------------------------
+# The fork's host occlusion queries assume BEGIN and END reports at the same
+# address; Fable III uses different ones. Use Xenia's fake ZPD counter instead,
+# with counts large enough that world-space button prompts stay visible.
+occlusion_query_enable = false
+occlusion_query_fake_lower_threshold = 4000
+occlusion_query_fake_upper_threshold = 5000

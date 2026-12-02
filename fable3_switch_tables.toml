@@ -1,0 +1,14 @@
+# Fable III (Xbox 360) - switch/jump table hints, for tables the analyzer
+# sized wrong. Included from fable_3_manifest.toml via [entrypoint] includes.
+# 'address' is the bctr dispatch address, 'register' the index register.
+
+# sub_82D6E9C8 (Texture Streamer thread). The second switch on r18 (table at
+# 0x82D6ECE4, built with lis r12,-32041 / addi r12,r12,-4892) was detected
+# with 3 cases, but r18 is the same index the first switch bounds-checks
+# against 12 (cmplwi cr6,r18,12), and the table holds 13 code pointers. Index
+# 3+ hit the generated "Switch case out of range" __builtin_trap (host
+# illegal instruction 0xC000001D) about 20 s into the first run with a GPU.
+[[switch_tables]]
+address = 0x82D6ECE0
+register = 18
+labels = [0x82D6ED18, 0x82D6ED24, 0x82D6ED24, 0x82D6ED3C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6F01C, 0x82D6ED18]

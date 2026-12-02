@@ -1,0 +1,54 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Fable III Recompiled",
+  "repo": "Damprelli/Fabula-III",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Fable III Xbox 360 disc image (.iso), dumped from a disc you own.",
+      "help": "Fable III (World), version 0.0.0.3. The game is recompiled on your PC from this disc; nothing from the game is downloaded.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "xdvdfs": "default.xex", "ids": ["4D5308D6"] }
+    }
+  ],
+  "prepare": {
+    "label": "Recompiling Fable III on your PC (about 20 to 60 minutes)",
+    "program": ["Fable3Launcher.exe"],
+    "args": ["--setup", "--game={game}"],
+    "keeps_copy": true,
+    "done": ["{install}/recomp/build.stamp", "{install}/game/default.xex"],
+    "options": [
+      {
+        "id": "build_tools",
+        "label": "Install Microsoft Visual Studio Build Tools 2026 (C++) if missing, and accept its license terms",
+        "note": "Needed to compile the game. Several GB, from Microsoft. License: visualstudio.microsoft.com/license-terms",
+        "args": ["--accept-build-tools-license"]
+      }
+    ]
+  },
+  "start": {
+    "program": ["recomp/src/out/build/win-amd64-release/fable_3.exe"],
+    "args": ["--game_data_root={install}/game", "--fullscreen=true", "--log_file=fable_3.log"]
+  },
+  "saves": ["{home}/Documents/fable_3/B13EBABEBABEBABE"],
+  "folders": {
+    "saves": [{ "path": "{home}/Documents/fable_3/B13EBABEBABEBABE" }],
+    "logs": [{ "path": "{install}/recomp" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Your Fable III save files.", "open": "saves" },
+    { "id": "logs", "label": "Setup logs", "help": "setup.log and build.log from the recompile step.", "open": "logs" }
+  ],
+  "exit_codes": {
+    "2": "This disc image is a different version of Fable III, or not a Fable III disc. The recomp supports Fable III (World), version 0.0.0.3.",
+    "3": "Compiling the game needs the Microsoft Visual Studio Build Tools. Tick the Build Tools option on the setup screen to install them, then run the setup again.",
+    "4": "Installing the build tools failed. Check your internet connection and approve the administrator prompts, then run the setup again. Details: recomp\\setup.log.",
+    "5": "Recompiling the game failed. See recomp\\build.log in the game's folder.",
+    "6": "Not enough free space. The game files, build tools and build need about 20 GB.",
+    "7": "The setup needs your Fable III disc image. Pick it again on the game's page."
+  },
+  "system": {
+    "windows": { "version": "10" }
+  }
+}

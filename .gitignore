@@ -1,0 +1,31 @@
+# --- Game content: your own copy, never published ---------------------------
+/game/*
+!/game/PUT_GAME_FILES_HERE.txt
+*.iso
+*.xex
+*.babel
+*.bft
+*.bnk
+*.bnk.dat
+
+# --- Fetched / generated / built ---------------------------------------------
+/thirdparty/rexglue-sdk/
+/generated/
+/out/
+
+# --- Local scratch: logs, dumps, screenshots, translation work ---------------
+/work/
+*.log
+__pycache__/
+*.pyc
+
+# --- Editors -------------------------------------------------------------------
+.vs/
+.vscode/
+.idea/
+.claude/settings.local.json
+
+# --- Launcher build output -----------------------------------------------
+/launcher/**/bin/
+/launcher/**/obj/
+/launcher/**/payload/

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Fable3Launcher</AssemblyName>
+    <RootNamespace>Fable3Launcher</RootNamespace>
+    <AssemblyTitle>Fable III Recompiled Launcher</AssemblyTitle>
+    <Product>Fable III Recompiled</Product>
+    <Version>0.4.1</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <!-- Project files + prebuilt SDK, made by ..\make-payload.ps1 (no game content). -->
+  <ItemGroup>
+    <EmbeddedResource Include="payload\src.zip" LogicalName="payload/src.zip" Condition="Exists('payload\src.zip')" />
+    <EmbeddedResource Include="payload\sdk.zip" LogicalName="payload/sdk.zip" Condition="Exists('payload\sdk.zip')" />
+  </ItemGroup>
+</Project>

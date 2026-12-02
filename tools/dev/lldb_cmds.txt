@@ -1,0 +1,5 @@
+run
+thread backtrace -c 30
+frame variable ctx
+kill
+quit
