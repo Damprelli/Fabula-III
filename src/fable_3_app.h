@@ -5,6 +5,9 @@
 #pragma once
 
 #include <rex/rex_app.h>
+#include <rex/runtime.h>
+
+#include "fable3_globals.h"
 
 class Fable3App : public rex::ReXApp {
  public:
@@ -29,7 +32,7 @@ class Fable3App : public rex::ReXApp {
   // void OnPostInitLogging() override {}
   // void OnLoadXexImage(std::string& xex_image) override {}
   // void OnPostLoadXexImage() override {}
-  // void OnPostSetup() override {}
+  void OnPostSetup() override { g_fable3_graphics = runtime()->graphics_system(); }
   // void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {}
   // std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override;
   // std::unique_ptr<rex::ui::AchievementNotificationDialog>

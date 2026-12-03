@@ -1,5 +1,5 @@
 diff --git a/include/rex/graphics/command_processor.h b/include/rex/graphics/command_processor.h
-index 33a72e9..6f156b7 100644
+index 33a72e9..522b38f 100644
 --- a/include/rex/graphics/command_processor.h
 +++ b/include/rex/graphics/command_processor.h
 @@ -26,6 +26,7 @@
@@ -10,7 +10,47 @@ index 33a72e9..6f156b7 100644
  #include <rex/memory.h>
  #include <rex/memory/ring_buffer.h>
  #include <rex/system/xthread.h>
-@@ -284,6 +285,14 @@ class CommandProcessor {
+@@ -121,6 +122,12 @@ class CommandProcessor {
+   void EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_size_log2);
+ 
+   void UpdateWritePointer(uint32_t value);
++  // Thread-safe: waits until the commands submitted so far have been executed
++  // (their guest memory reads, such as texture uploads, are done).
++  bool WaitForSubmittedCommands(uint32_t timeout_ms);
++  // Guest thread, from VdSwap: waits until the frames older than
++  // gpu_max_frames_ahead have been executed, as the console's GPU would have.
++  void OnGuestSwap();
+ 
+   void ExecutePacket(uint32_t ptr, uint32_t count);
+ 
+@@ -261,6 +268,26 @@ class CommandProcessor {
+ 
+   std::unique_ptr<rex::thread::Event> write_ptr_index_event_;
+   std::atomic<uint32_t> write_ptr_index_;
++  // Incremented after each write pointer update; executed_seq_ is the newest
++  // submission whose commands have all been executed.
++  std::atomic<uint64_t> submit_seq_{0};
++  std::atomic<uint64_t> executed_seq_{0};
++  // submit_seq_ at the last swaps (ring of 4), and wait statistics.
++  // Per-guest-frame statistics (cvar frame_stats_log), CP thread only.
++  uint32_t stat_draws_ = 0;
++  uint32_t stat_memexport_draws_ = 0;
++  uint32_t stat_zpd_ = 0;
++  uint32_t stat_zfunc_[8] = {};
++  uint32_t stat_viz_dropped_ = 0;
++  uint32_t stat_rb_bytes_ = 0;
++  uint32_t stat_rb_mismatch_ = 0;
++  uint32_t stat_rb_mixed_words_ = 0;
++  uint32_t stat_frame_ = 0;
++  uint64_t swap_seqs_[4] = {};
++  uint32_t swap_count_ = 0;
++  uint32_t swap_waits_ = 0;
++  double swap_wait_ms_ = 0.0;
++  double swap_wait_max_ms_ = 0.0;
+ 
+   // Some titles submit writes beyond the emulated register file range in PM4
+   // packets. Preserve these values so dependent packet logic can still observe
+@@ -284,6 +311,14 @@ class CommandProcessor {
    // name (for explicit-override compatibility).
    const char* legacy_readback_memexport_cvar_name_ = nullptr;
  
@@ -40,7 +80,7 @@ index b1487cc..1aee562 100644
  
  }  // namespace rex::graphics::d3d12
 diff --git a/include/rex/graphics/flags.h b/include/rex/graphics/flags.h
-index b2d22da..2139618 100644
+index b2d22da..735656f 100644
 --- a/include/rex/graphics/flags.h
 +++ b/include/rex/graphics/flags.h
 @@ -38,6 +38,7 @@ REXCVAR_DECLARE(bool, skinning_cpu);
@@ -67,6 +107,14 @@ index b2d22da..2139618 100644
  
  #if REX_HAS_VULKAN
  REXCVAR_DECLARE(bool, vulkan_sparse_shared_memory);
+@@ -111,6 +114,7 @@ REXCVAR_DECLARE(std::string, render_target_path_d3d12);
+ // Legacy backend compatibility aliases for shared readback controls.
+ REXCVAR_DECLARE(bool, d3d12_readback_memexport);
+ REXCVAR_DECLARE(bool, d3d12_readback_resolve);
++REXCVAR_DECLARE(bool, frame_stats_log);
+ #endif  // REX_HAS_D3D12
+ 
+ #define XE_GPU_FINE_GRAINED_DRAW_SCOPES 1
 diff --git a/include/rex/graphics/format/dxbc.h b/include/rex/graphics/format/dxbc.h
 index a5eaa8f..7bc74c1 100644
 --- a/include/rex/graphics/format/dxbc.h
@@ -136,6 +184,19 @@ index a5eaa8f..7bc74c1 100644
    void OpEvalSampleIndex(const Dest& dest, const Src& value, const Src& sample_index) {
      uint32_t dest_write_mask = dest.GetMask();
      uint32_t operands_length =
+diff --git a/include/rex/graphics/graphics_system.h b/include/rex/graphics/graphics_system.h
+index ac6b056..0b5c9c6 100644
+--- a/include/rex/graphics/graphics_system.h
++++ b/include/rex/graphics/graphics_system.h
+@@ -73,6 +73,8 @@ class GraphicsSystem : public system::IGraphicsSystem {
+ 
+   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) override;
+   void EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_size_log2) override;
++  bool WaitForSubmittedCommands(uint32_t timeout_ms) override;
++  void OnGuestSwap() override;
+ 
+   void SetInterruptCallback(uint32_t callback, uint32_t user_data) override;
+   void DispatchInterruptCallback(uint32_t source, uint32_t cpu);
 diff --git a/include/rex/graphics/pipeline/shader/dxbc_translator.h b/include/rex/graphics/pipeline/shader/dxbc_translator.h
 index 3b0fd61..ad00bf9 100644
 --- a/include/rex/graphics/pipeline/shader/dxbc_translator.h
@@ -465,6 +526,18 @@ index 3b0fd61..ad00bf9 100644
  
    std::vector<SamplerBinding> sampler_bindings_;
  };
+diff --git a/include/rex/graphics/pipeline/shader/interpreter.h b/include/rex/graphics/pipeline/shader/interpreter.h
+index 3e4fe7c..4db88cd 100644
+--- a/include/rex/graphics/pipeline/shader/interpreter.h
++++ b/include/rex/graphics/pipeline/shader/interpreter.h
+@@ -117,6 +117,7 @@ class ShaderInterpreter {
+   void ExecuteAluInstruction(ucode::AluInstruction instr);
+   void StoreFetchResult(uint32_t dest, bool is_dest_relative, uint32_t swizzle, const float* value);
+   void ExecuteVertexFetchInstruction(ucode::VertexFetchInstruction instr);
++  void ExecuteTextureFetchInstruction(ucode::TextureFetchInstruction instr);
+ 
+   const RegisterFile& register_file_;
+   const memory::Memory& memory_;
 diff --git a/include/rex/graphics/pipeline/shader/shader.h b/include/rex/graphics/pipeline/shader/shader.h
 index 4cf3854..2f0d2a8 100644
 --- a/include/rex/graphics/pipeline/shader/shader.h
@@ -636,11 +709,228 @@ index f7fd14e..cbc230b 100644
  constexpr uint32_t kTexture2DCubeMaxWidthHeightLog2 = 13;
  constexpr uint32_t kTexture2DCubeMaxWidthHeight = 1 << kTexture2DCubeMaxWidthHeightLog2;
  constexpr uint32_t kTexture2DMaxStackDepthLog2 = 6;
+diff --git a/include/rex/graphics/xenos_zpd_report.h b/include/rex/graphics/xenos_zpd_report.h
+new file mode 100644
+index 0000000..52788a7
+--- /dev/null
++++ b/include/rex/graphics/xenos_zpd_report.h
+@@ -0,0 +1,141 @@
++/**
++ ******************************************************************************
++ * Xenia : Xbox 360 Emulator Research Project                                 *
++ ******************************************************************************
++ * Copyright 2026 Ben Vanik. All rights reserved.                             *
++ * Released under the BSD license - see LICENSE in the root for more details. *
++ ******************************************************************************
++ *
++ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++#include <rex/graphics/xenos.h>
++
++namespace rex::graphics {
++
++// One EVENT_WRITE_ZPD occlusion query sample counter report.
++//
++// Z-Pass Done (ZPD) reports are a headache to emulate for a few reasons:
++//
++// 1. D3D has two ZPD occlusion query APIs, and some titles use both.
++//    - A conventional query brackets a draw interval within BEGIN and END calls
++//      then reads the result back with GetData.
++//    - QueryBatch writes a cumulative counter snapshot for every Issue call.
++//      Lock readies the snapshot and results are gotten by subtracting adjacent
++//      slots. So N intervals need N + 1 reports:
++//        Issue, draw_A, Issue, draw_B, Issue
++//
++// 2. Xenos doesn't have a hardware counter for each query. EVENT_WRITE_ZPD
++//    writes the counters to RB_SAMPLE_COUNT_ADDR, and D3D subtracts the BEGIN
++//    report from the END report in software to get the sample counts. So we
++//    have to track every interval between writes, including ones that aren't
++//    bracketed by BEGIN and END.
++//
++// 3. Each report contains four counters, each with A and B lanes:
++//    - ZFail: samples that fail depth
++//    - ZPass: samples that pass depth
++//    - StencilFail: samples that fail stencil
++//    - Total: ZFail + ZPass + StencilFail
++//
++//    D3D sums A and B. The exact meaning of the A/B lane split still isn't
++//    known. But for every 50 titles that merely ask for the summed ZPass,
++//    there's one example like 425307EC that masks each lane to 24 bits before
++//    summing, so we need to evenly split the counts. Samples rejected by hi-Z
++//    or hi-stencil aren't included in ZFail or StencilFail respectively.
++//
++// Modern PC GPUs can only count ZPass. For finicky titles that need the other
++// counts, ROV & FSI can count them all in shader at the cost of heavy atomics
++// (see occlusion_query_full_counters) and RTV & FBO can supplement ZPass with
++// pre-test coverage for an approximate Total, but can't distinguish ZFail from
++// StencilFail.
++struct XenosZPDReport {
++  // Host counter buffer slot layout, one slot per pool query index.
++  enum CounterIndex : uint32_t {
++    kTotal,
++    kZFail,
++    kZPass,
++    kStencilFail,
++    kCount,
++  };
++  static constexpr uint32_t kCounterSizeBytes = kCount * sizeof(uint32_t);
++
++  uint64_t z_fail = 0;
++  uint64_t z_pass = 0;
++  uint64_t stencil_fail = 0;
++  uint64_t total() const { return z_fail + z_pass + stencil_fail; }
++
++  bool operator==(const XenosZPDReport& other) const = default;
++
++  XenosZPDReport& operator+=(const XenosZPDReport& other) {
++    z_fail += other.z_fail;
++    z_pass += other.z_pass;
++    stencil_fail += other.stencil_fail;
++    return *this;
++  }
++
++  // Native host occlusion query. ZPass only.
++  static XenosZPDReport FromNativeQuery(uint64_t passed) {
++    XenosZPDReport report;
++    report.z_pass = passed;
++    return report;
++  }
++  // Native query ZPass plus the pre-test coverage counted from Total, if
++  // occlusion_query_full_counters.
++  // Rejected samples go in ZFail - the host can't tell them from StencilFail.
++  static XenosZPDReport FromNativeQueryAndTotal(uint64_t passed, uint64_t coverage) {
++    XenosZPDReport report;
++    report.z_pass = passed;
++    report.z_fail = std::max(coverage, passed) - passed;
++    return report;
++  }
++
++  // Counter slot filled by the interlock shaders.
++  static XenosZPDReport FromCounterSlot(const uint32_t* slot) {
++    XenosZPDReport report;
++    report.z_fail = slot[kZFail];
++    report.z_pass = slot[kZPass];
++    report.stencil_fail = slot[kStencilFail];
++    return report;
++  }
++
++  // Divides host counts by the draw scale area, rounding to nearest.
++  XenosZPDReport Normalized(uint32_t scale_area) const {
++    auto normalize = [scale_area](uint64_t count) {
++      return scale_area <= 1 || !count
++                 ? count
++                 : std::max<uint64_t>(1, (count + (scale_area >> 1)) / scale_area);
++    };
++    XenosZPDReport report;
++    report.z_fail = normalize(z_fail);
++    report.z_pass = normalize(z_pass);
++    report.stencil_fail = normalize(stencil_fail);
++    return report;
++  }
++
++  // Writes the report to guest memory, each counter split across the A and B
++  // lanes. Low 32 bits only, the hardware counters wrap and so do we.
++  // GetData (usually) wakes on the ZPass lanes and QueryBatch Lock on ZPass_A
++  // or StencilFail_B, so those four are written last, in one copy.
++  void WriteTo(xenos::xe_gpu_depth_sample_counts* guest) const {
++    auto lane_a = [](uint64_t count) { return uint32_t(count) - (uint32_t(count) >> 1); };
++    auto lane_b = [](uint64_t count) { return uint32_t(count) >> 1; };
++    guest->Total_A = lane_a(total());
++    guest->Total_B = lane_b(total());
++    guest->ZFail_A = lane_a(z_fail);
++    guest->ZFail_B = lane_b(z_fail);
++    xenos::xe_gpu_depth_sample_counts values;
++    values.ZPass_A = lane_a(z_pass);
++    values.ZPass_B = lane_b(z_pass);
++    values.StencilFail_A = lane_a(stencil_fail);
++    values.StencilFail_B = lane_b(stencil_fail);
++    std::memcpy(&guest->ZPass_A, &values.ZPass_A,
++                sizeof(values) - offsetof(xenos::xe_gpu_depth_sample_counts, ZPass_A));
++  }
++};
++
++}  // namespace rex::graphics
+diff --git a/include/rex/system/interfaces/graphics.h b/include/rex/system/interfaces/graphics.h
+index d54df86..9e96b0b 100644
+--- a/include/rex/system/interfaces/graphics.h
++++ b/include/rex/system/interfaces/graphics.h
+@@ -70,6 +70,16 @@ class IGraphicsSystem {
+     (void)ptr;
+     (void)block_size_log2;
+   }
++  // Blocks the calling (guest) thread until the command processor has executed
++  // every command the guest had submitted when the call was made, so guest
++  // memory those commands read may be reused. Returns false on timeout.
++  virtual bool WaitForSubmittedCommands(uint32_t timeout_ms) {
++    (void)timeout_ms;
++    return true;
++  }
++  // Called by VdSwap on the guest thread: limits how many frames the guest may
++  // run ahead of the command processor (cvar gpu_max_frames_ahead).
++  virtual void OnGuestSwap() {}
+ 
+   // Persistent shader/pipeline storage under the cache root. Default: none.
+   virtual void InitializeShaderStorage(const std::filesystem::path& cache_root, uint32_t title_id,
+diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
+index 4f6b69e..1facfd4 100644
+--- a/include/rex/system/xmemory.h
++++ b/include/rex/system/xmemory.h
+@@ -401,6 +401,11 @@ class Memory {
+   // This is often something like 0x200000000.
+   inline uint8_t* physical_membase() const { return physical_membase_; }
+ 
++  // Diagnostic: guest physical range whose CPU writes are logged with the
++  // writing exe frames (set by the GPU texture cache for one texture).
++  uint32_t debug_write_watch_base = 0;
++  uint32_t debug_write_watch_size = 0;
++
+   // Translates a guest physical address to a host address that can be accessed
+   // as a normal pointer.
+   // Note that the contents at the specified host address are big-endian.
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index f83abae..4b9bec9 100644
+index f83abae..a73ecc1 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
-@@ -109,6 +109,17 @@ REXCVAR_DEFINE_BOOL(readback_memexport_fast_wait, true, "GPU",
+@@ -11,6 +11,8 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <chrono>
++#include <thread>
+ #include <cinttypes>
+ #include <cmath>
+ #include <cstring>
+@@ -81,6 +83,23 @@ REXCVAR_DEFINE_STRING(readback_resolve_force_addresses, "", "GPU",
+                       "unofficial Xenia femtofork for Fable II).")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(gpu_sync_on_kick, false, "GPU",
++                    "Block the guest thread after each ring buffer kick (CP_RB_WPTR write) "
++                    "until the emulated GPU has executed it - the CPU then never reads GPU "
++                    "results (memexport) older than what it has submitted. Diagnostic, slow.")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_INT32(gpu_max_frames_ahead, 1, "GPU",
++                     "How many frames the guest CPU may run ahead of the emulated GPU "
++                     "(-1 = unlimited, 0 = wait for the GPU every frame). The console blocks the CPU about one frame ahead; "
++                     "games that read GPU results (memexport) or reuse buffers a frame "
++                     "later depend on it.")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(frame_stats_log, false, "GPU",
++                    "Log per-frame draw, memexport, occlusion query and readback counts")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(readback_memexport, true, "GPU",
+                     "Enable CPU readback of shader memexport writes for guest memory "
+                     "coherency (can reduce correctness issues, but may add GPU/CPU sync cost)")
+@@ -109,6 +128,17 @@ REXCVAR_DEFINE_BOOL(readback_memexport_fast_wait, true, "GPU",
                      "draw depending on how far the GPU is behind.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -658,7 +948,136 @@ index f83abae..4b9bec9 100644
  REXCVAR_DEFINE_INT32(query_occlusion_fake_sample_count, 1000, "GPU",
                       "Fake sample count for occlusion queries")
      .range(1, 100000)
-@@ -1425,30 +1436,36 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+@@ -347,8 +377,11 @@ void CommandProcessor::WorkerThreadMain() {
+       fn();
+     }
+ 
++    // Sequence read before the pointer: the pointer is at least as new.
++    uint64_t submit_seq = submit_seq_.load();
+     uint32_t write_ptr_index = write_ptr_index_.load();
+     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
++      executed_seq_.store(submit_seq);
+       SCOPE_profile_cpu_i("gpu", "rex::graphics::CommandProcessor::Stall");
+       // We've run out of commands to execute.
+       // We spin here waiting for new ones, as the overhead of waiting on our
+@@ -365,7 +398,11 @@ void CommandProcessor::WorkerThreadMain() {
+ 
+         rex::thread::MaybeYield();
+         loop_count++;
++        submit_seq = submit_seq_.load();
+         write_ptr_index = write_ptr_index_.load();
++        if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
++          executed_seq_.store(submit_seq);
++        }
+       } while (worker_running_ && pending_fns_.empty() &&
+                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
+       ReturnFromWait();
+@@ -377,6 +414,7 @@ void CommandProcessor::WorkerThreadMain() {
+ 
+     // Execute. Note that we handle wraparound transparently.
+     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
++    executed_seq_.store(submit_seq);
+ 
+     // TODO(benvanik): use reader->Read_update_freq_ and only issue after moving
+     //     that many indices.
+@@ -466,7 +504,71 @@ void CommandProcessor::EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_s
+ 
+ void CommandProcessor::UpdateWritePointer(uint32_t value) {
+   write_ptr_index_ = value;
++  submit_seq_.fetch_add(1);
+   write_ptr_index_event_->Set();
++  if (REXCVAR_GET(gpu_sync_on_kick) && !WaitForSubmittedCommands(50)) {
++    static uint32_t timeouts = 0;
++    if (++timeouts <= 5) {
++      REXGPU_WARN("gpu_sync_on_kick: CP did not catch up in 50 ms");
++    }
++  }
++}
++
++void CommandProcessor::OnGuestSwap() {
++  int32_t frames_ahead = REXCVAR_GET(gpu_max_frames_ahead);
++  uint32_t index = swap_count_++;
++  // Commands submitted before this swap (this frame is kicked after VdSwap).
++  swap_seqs_[index & 3] = submit_seq_.load();
++  if (frames_ahead < 0 || frames_ahead > 3 || index < uint32_t(frames_ahead) ||
++      system::XThread::IsInThread(worker_thread_.get())) {
++    return;
++  }
++  // Allow frames_ahead frames in flight: wait for the commands that were
++  // submitted by the swap frames_ahead swaps ago (0: everything submitted).
++  const uint64_t target = swap_seqs_[(index - uint32_t(frames_ahead)) & 3];
++  if (executed_seq_.load() < target) {
++    auto start = std::chrono::steady_clock::now();
++    auto deadline = start + std::chrono::milliseconds(100);
++    while (executed_seq_.load() < target && worker_running_ &&
++           std::chrono::steady_clock::now() < deadline) {
++      std::this_thread::sleep_for(std::chrono::microseconds(100));
++    }
++    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
++                    .count();
++    ++swap_waits_;
++    swap_wait_ms_ += ms;
++    swap_wait_max_ms_ = std::max(swap_wait_max_ms_, ms);
++  }
++  if ((swap_count_ % 600) == 0) {
++    REXGPU_INFO("FrameThrottle: {} of last 600 swaps waited for the GPU, total {:.0f} ms, max {:.1f} ms",
++                swap_waits_, swap_wait_ms_, swap_wait_max_ms_);
++    swap_waits_ = 0;
++    swap_wait_ms_ = 0.0;
++    swap_wait_max_ms_ = 0.0;
++  }
++}
++
++bool CommandProcessor::WaitForSubmittedCommands(uint32_t timeout_ms) {
++  if (system::XThread::IsInThread(worker_thread_.get())) {
++    return true;
++  }
++  const uint64_t target = submit_seq_.load();
++  if (executed_seq_.load() >= target) {
++    return true;
++  }
++  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
++  while (executed_seq_.load() < target) {
++    if (!worker_running_ || std::chrono::steady_clock::now() >= deadline) {
++      return false;
++    }
++    if (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms) - deadline <
++        std::chrono::milliseconds(2)) {
++      std::this_thread::yield();
++    } else {
++      std::this_thread::sleep_for(std::chrono::microseconds(200));
++    }
++  }
++  return true;
+ }
+ 
+ uint32_t CommandProcessor::ReadRegisterValue(uint32_t index) const {
+@@ -1078,6 +1180,24 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+ 
+   frame_limiter_.Pace(REXCVAR_GET(frame_limit));
+ 
++  if (REXCVAR_GET(frame_stats_log)) {
++    REXGPU_INFO("FrameStat {} draws {} memexport {} zpd {} rb_bytes {} mismatch {} mixed {} "
++                "zfunc(never,less,equal,lequal,greater,notequal,gequal,always) {} {} {} {} {} {} {} {} vizdrop {}",
++                stat_frame_, stat_draws_, stat_memexport_draws_, stat_zpd_, stat_rb_bytes_,
++                stat_rb_mismatch_, stat_rb_mixed_words_, stat_zfunc_[0], stat_zfunc_[1],
++                stat_zfunc_[2], stat_zfunc_[3], stat_zfunc_[4], stat_zfunc_[5], stat_zfunc_[6],
++                stat_zfunc_[7], stat_viz_dropped_);
++  }
++  stat_viz_dropped_ = 0;
++  std::fill(std::begin(stat_zfunc_), std::end(stat_zfunc_), 0u);
++  ++stat_frame_;
++  stat_draws_ = 0;
++  stat_memexport_draws_ = 0;
++  stat_zpd_ = 0;
++  stat_rb_bytes_ = 0;
++  stat_rb_mismatch_ = 0;
++  stat_rb_mixed_words_ = 0;
++
+   // The small guest FPS readout also works in Release, where the full
+   // profiling macros compile out. Shared runtime counters feed the F3 UI.
+   auto mean_us = guest_frame_meter_.Record(GuestFrameMeter::Clock::now());
+@@ -1425,30 +1545,37 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
    // Writeback initiator.
    WriteRegister(XE_GPU_REG_VGT_EVENT_INITIATOR, initiator & 0x3F);
  
@@ -699,6 +1118,7 @@ index f83abae..4b9bec9 100644
 +  // ENDs, making END - BEGIN come out 0, so Fable III hid its world-space
 +  // button prompts. Instead keep a free-running counter and write its snapshot
 +  // on every event, advancing it by a count cycling between the thresholds.
++  ++stat_zpd_;
 +  uint32_t report_address = register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR];
 +  if (!report_address) {
 +    return true;
@@ -718,11 +1138,272 @@ index f83abae..4b9bec9 100644
    return true;
  }
  
+@@ -1540,12 +1667,22 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+ 
+   if (draw_succeeded) {
+     auto viz_query = register_file_->Get<reg::PA_SC_VIZ_QUERY>();
++    if (viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z) {
++      ++stat_viz_dropped_;
++    }
+     if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
+       // TODO(Triang3l): Don't drop the draw call completely if the vertex
+       // shader has memexport.
+       // TODO(Triang3l || JoelLinn): Handle this properly in the render
+       // backends.
+ 
++      ++stat_draws_;
++      {
++        auto depth_control = register_file_->Get<reg::RB_DEPTHCONTROL>();
++        if (depth_control.z_enable) {
++          ++stat_zfunc_[uint32_t(depth_control.zfunc) & 7];
++        }
++      }
+       bool major_mode_explicit =
+           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
+       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
-index 16d09fa..e40bbb6 100644
+index 16d09fa..a56bfab 100644
 --- a/src/graphics/d3d12/command_processor.cpp
 +++ b/src/graphics/d3d12/command_processor.cpp
-@@ -62,6 +62,18 @@ REXCVAR_DEFINE_BOOL(d3d12_submit_on_primary_buffer_end, true, "GPU/D3D12",
+@@ -25,6 +25,7 @@
+ #include <rex/graphics/d3d12/graphics_system.h>
+ #include <rex/graphics/d3d12/shader.h>
+ #include <rex/graphics/flags.h>
++#include <rex/graphics/pipeline/shader/interpreter.h>
+ #include <rex/graphics/registers.h>
+ #include <rex/graphics/util/draw.h>
+ #include <rex/graphics/xenos.h>
+@@ -49,10 +50,229 @@ REXCVAR_DEFINE_BOOL(gpu_sync_at_frame_start, false, "GPU/D3D12",
+                     "work, so the GPU is never more than one frame behind")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(memexport_verify, false, "GPU/D3D12",
++                    "Diagnostic: rerun the Fable III culling memexport shader on the CPU "
++                    "(ucode interpreter) after each readback and log values that differ "
++                    "from what the host GPU exported.");
++
++REXCVAR_DEFINE_BOOL(flicker_trace, false, "GPU/D3D12",
++                    "Diagnostic: log draws that vanish for 1-2 frames and come back, and "
++                    "whether the game did not submit them or the emulator did not draw them.");
++
++namespace {
++// Draw-flicker tracker (diagnostic). Bit 0 of the masks = current frame.
++struct FlickerEntry {
++  uint32_t recv_bits = 0, issued_bits = 0;
++  uint64_t vs = 0, ps = 0;
++  uint32_t ib = 0, count = 0, vfetch = 0;
++  uint32_t reason = 0, gap_reason = 0;
++};
++struct FlickerTracker {
++  std::unordered_map<uint64_t, FlickerEntry> entries;
++  uint32_t frame = UINT32_MAX;
++  uint64_t cur_key = 0;
++  FlickerEntry* cur = nullptr;
++  uint32_t game_gaps = 0, emu_gaps = 0, frames = 0, detail_logs = 0;
++  uint32_t reason_counts[8] = {};
++
++  void Frame(uint32_t f) {
++    if (f == frame) {
++      return;
++    }
++    frame = f;
++    ++frames;
++    for (auto it = entries.begin(); it != entries.end();) {
++      FlickerEntry& e = it->second;
++      // Pattern over the frames 2, 1, 0 back: present, missing, present.
++      bool game_gap = (e.recv_bits & 0b111) == 0b101;
++      bool emu_gap = (e.recv_bits & 0b111) == 0b111 && (e.issued_bits & 0b111) == 0b101;
++      if (game_gap) ++game_gaps;
++      if (emu_gap) {
++        ++emu_gaps;
++        ++reason_counts[e.gap_reason & 7];
++      }
++      if ((game_gap || emu_gap) && detail_logs < 150) {
++        ++detail_logs;
++        REXGPU_INFO("Flicker {} vs {:016X} ps {:016X} ib 0x{:08X} count {} vfetch 0x{:08X} "
++                    "recv {:08b} drawn {:08b} reason {}",
++                    game_gap ? "GAME(not submitted)" : "EMU(not drawn)", e.vs, e.ps, e.ib,
++                    e.count, e.vfetch, e.recv_bits & 0xFF, e.issued_bits & 0xFF, e.gap_reason);
++      }
++      e.recv_bits <<= 1;
++      e.issued_bits <<= 1;
++      if (!(e.recv_bits & 0xFF)) {
++        it = entries.erase(it);
++      } else {
++        ++it;
++      }
++    }
++    if ((frames % 300) == 0) {
++      REXGPU_INFO("FlickerTrace: {} frames, game gaps {}, emulator gaps {} (reasons {} {} {} {} {} {} {} {})",
++                  frames, game_gaps, emu_gaps, reason_counts[0], reason_counts[1],
++                  reason_counts[2], reason_counts[3], reason_counts[4], reason_counts[5],
++                  reason_counts[6], reason_counts[7]);
++    }
++    cur = nullptr;
++  }
++  void Received(uint64_t key, uint64_t vs, uint64_t ps, uint32_t ib, uint32_t count,
++                uint32_t vfetch) {
++    FlickerEntry& e = entries[key];
++    e.recv_bits |= 1;
++    e.vs = vs;
++    e.ps = ps;
++    e.ib = ib;
++    e.count = count;
++    e.vfetch = vfetch;
++    if (!(e.issued_bits & 1)) {
++      e.reason = 7;  // not reached a host draw (yet)
++      e.gap_reason = 7;
++    }
++    cur = &e;
++  }
++  void Reason(uint32_t r) {
++    if (cur && !(cur->issued_bits & 1)) {
++      cur->reason = r;
++      cur->gap_reason = r;
++    }
++  }
++  void Issued() {
++    if (cur) {
++      cur->issued_bits |= 1;
++    }
++  }
++};
++FlickerTracker g_flicker;
++
++// Occlusion diagnostics: recent resolves (frame, destination range).
++struct ResolveRecord {
++  uint32_t frame, address, length, dest_info, copy_control, color_info;
++};
++ResolveRecord g_resolves[512];
++uint32_t g_resolve_count = 0;
++uint32_t g_occ_logs = 0, g_occ_last_frame = UINT32_MAX;
++// Frame sequence dump: draws between resolves (depth-writing ones per depth
++// EDRAM base), for a couple of frames.
++uint32_t g_seq_draws = 0, g_seq_zdraws = 0, g_seq_frames_dumped = 0, g_seq_frame = UINT32_MAX;
++bool g_seq_active = false;
++}  // namespace
++
++namespace {
++// Fable III scene culling: per node, frustum + LOD code for 4 children
++// (memexport float4 per vertex, point list, read by the CPU).
++constexpr uint64_t kFable3CullingShader = 0x1E9AEA2D10993ADDull;
++// Fable III occlusion test: projects object boxes, samples the depth pyramid
++// (tf16, register LOD) and exports one visibility value per object.
++constexpr uint64_t kFable3OcclusionShader = 0xA2B8940498EECECBull;
++
++class MemexportVerifySink : public rex::graphics::ShaderInterpreter::ExportSink {
++ public:
++  void Export(rex::graphics::ucode::ExportRegister reg, const float* value,
++              uint32_t value_mask) override {
++    if (reg == rex::graphics::ucode::ExportRegister::kExportAddress) {
++      std::memcpy(address, value, sizeof(address));
++      has_address = true;
++    } else if (reg == rex::graphics::ucode::ExportRegister::kExportData0) {
++      std::memcpy(data, value, sizeof(data));
++      data_mask = value_mask;
++      has_data = true;
++    }
++  }
++  float address[4] = {}, data[4] = {};
++  uint32_t data_mask = 0;
++  bool has_address = false, has_data = false;
++};
++
++void VerifyFable3CullingOnCpu(const rex::graphics::RegisterFile& regs,
++                              const rex::memory::Memory& memory,
++                              const rex::graphics::Shader& vertex_shader) {
++  using namespace rex::graphics;
++  static uint32_t draws = 0, bad_draws = 0, vertices = 0, bad_values = 0, logs = 0;
++  auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
++  if (initiator.source_select != xenos::SourceSelect::kAutoIndex) {
++    return;
++  }
++  uint32_t index_offset = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
++  ShaderInterpreter interpreter(regs, memory);
++  interpreter.SetShader(xenos::ShaderType::kVertex, vertex_shader.ucode_dwords());
++  MemexportVerifySink sink;
++  interpreter.SetExportSink(&sink);
++  uint32_t draw_bad = 0;
++  for (uint32_t i = 0; i < initiator.num_indices; ++i) {
++    uint32_t vertex_index = (i + index_offset) & 0xFFFFFF;
++    std::memset(interpreter.temp_registers(), 0, sizeof(float) * 4 * xenos::kMaxShaderTempRegisters);
++    interpreter.temp_registers()[0] = float(vertex_index);
++    sink = MemexportVerifySink();
++    interpreter.Execute();
++    if (!sink.has_address || !sink.has_data) {
++      continue;
++    }
++    uint32_t a[4];
++    std::memcpy(a, sink.address, sizeof(a));
++    uint32_t base = (a[0] & 0x3FFFFFFF) << 2;
++    uint32_t element = a[1] - 0x4B000000u;
++    uint32_t count = a[3] & 0x7FFFFF;
++    if (element >= count || element >= 0x100000) {
++      continue;
++    }
++    const uint32_t* guest =
++        memory.TranslatePhysical<const uint32_t*>(base + element * 16);
++    if (!guest) {
++      continue;
++    }
++    ++vertices;
++    uint32_t mism = 0;
++    uint32_t cpu_bits[4], gpu_bits[4];
++    for (uint32_t c = 0; c < 4; ++c) {
++      std::memcpy(&cpu_bits[c], &sink.data[c], 4);
++      gpu_bits[c] = rex::byte_swap(guest[c]);
++      if ((sink.data_mask >> c) & 1) {
++        float g;
++        std::memcpy(&g, &gpu_bits[c], 4);
++        if (g != sink.data[c]) {
++          ++mism;
++        }
++      }
++    }
++    if (mism) {
++      ++draw_bad;
++      bad_values += mism;
++      if (logs < 200) {
++        ++logs;
++        float g[4];
++        std::memcpy(g, gpu_bits, sizeof(g));
++        REXGPU_WARN("MemexpVerify draw {} vtx {} addr 0x{:08X} cpu ({} {} {} {}) gpu ({} {} {} {})",
++                    draws, vertex_index, base + element * 16, sink.data[0], sink.data[1],
++                    sink.data[2], sink.data[3], g[0], g[1], g[2], g[3]);
++      }
++    }
++  }
++  ++draws;
++  bad_draws += draw_bad != 0;
++  if ((draws % 2000) == 0) {
++    REXGPU_INFO("MemexpVerify: {} draws, {} with differences, {} vertices, {} values differ",
++                draws, bad_draws, vertices, bad_values);
++  }
++}
++}  // namespace
++
++REXCVAR_DEFINE_INT32(fable3_cull_test, 0, "GPU/D3D12",
++                     "Diagnostic for the Fable III culling memexport shaders: 1 = the 5 "
++                     "frustum planes (c113-c117) of 1E9AEA2D10993ADD never cull (w = -1e30); "
++                     "2 = the occlusion shader A2B8940498EECECB reads 0 from its depth "
++                     "pyramid (tf16), so nothing is occluded.")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ REXCVAR_DEFINE_BOOL(d3d12_readback_memexport, false, "GPU/D3D12",
+                     "Read data written by memory export in shaders on the CPU")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(readback_resolve_lightmap_atlas, false, "GPU/D3D12",
++                    "Fable III: read back to guest memory, synchronously, every resolve to a "
++                    "signed-integer k_16_16_16_16 texture with exp_bias 10 (GPU-encoded BC1 "
++                    "lightmap blocks the CPU copies into the lightmap atlas), even when "
++                    "readback_resolve is none. Without it the CPU copies stale memory and "
++                    "the atlas gets green/garbage tiles.");
++
+ REXCVAR_DEFINE_BOOL(d3d12_readback_resolve, false, "GPU/D3D12",
+                     "Read render-to-texture results on the CPU")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -62,6 +282,18 @@ REXCVAR_DEFINE_BOOL(d3d12_submit_on_primary_buffer_end, true, "GPU/D3D12",
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
  #include <rex/ui/color_grade.h>
@@ -741,7 +1422,7 @@ index 16d09fa..e40bbb6 100644
  
  namespace rex::graphics::d3d12 {
  
-@@ -186,22 +198,9 @@ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffe
+@@ -186,22 +418,9 @@ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffe
      return true;
    }
  
@@ -767,7 +1448,7 @@ index 16d09fa..e40bbb6 100644
  
    bool is_end_via_z_pass =
        sample_counts->ZPass_A == kQueryFinished || sample_counts->ZPass_B == kQueryFinished;
-@@ -380,8 +379,8 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
+@@ -380,8 +599,8 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
    }
  
@@ -778,7 +1459,7 @@ index 16d09fa..e40bbb6 100644
    {
      auto& parameter = parameters[kRootParameter_Bindful_SharedMemoryAndEdram];
      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-@@ -401,14 +400,24 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
+@@ -401,14 +620,24 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
          UINT(DxbcShaderTranslator::UAVRegister::kSharedMemory);
      shared_memory_and_edram_ranges[1].RegisterSpace = 0;
      shared_memory_and_edram_ranges[1].OffsetInDescriptorsFromTableStart = 1;
@@ -808,7 +1489,7 @@ index 16d09fa..e40bbb6 100644
      }
    }
  
-@@ -1118,7 +1127,7 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1118,7 +1347,7 @@ bool D3D12CommandProcessor::SetupContext() {
        root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
      }
      // View heap.
@@ -817,7 +1498,7 @@ index 16d09fa..e40bbb6 100644
      {
        auto& parameter = root_parameters_bindless[kRootParameter_Bindless_ViewHeap];
        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-@@ -1137,6 +1146,20 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1137,6 +1366,20 @@ bool D3D12CommandProcessor::SetupContext() {
          range.RegisterSpace = 0;
          range.OffsetInDescriptorsFromTableStart = UINT(SystemBindlessView::kEdramR32UintUAV);
        }
@@ -838,7 +1519,233 @@ index 16d09fa..e40bbb6 100644
        // Used UAV and SRV ranges must not overlap on Nvidia Fermi, so textures
        // have OffsetInDescriptorsFromTableStart after all static descriptors of
        // other types.
-@@ -2731,6 +2754,37 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2429,6 +2672,32 @@ bool IsDepthClearRectangle(const RegisterFile& regs, const memory::Memory& memor
+ 
+ }  // namespace
+ 
++namespace {
++bool IsLightmapAtlasResolve(const rex::graphics::RegisterFile& regs) {
++  if (!REXCVAR_GET(readback_resolve_lightmap_atlas)) {
++    return false;
++  }
++  rex::graphics::reg::RB_COPY_DEST_INFO di = regs.Get<rex::graphics::reg::RB_COPY_DEST_INFO>();
++  return uint32_t(di.copy_dest_format) == 26 && uint32_t(di.copy_dest_number) == 3 &&
++         di.copy_dest_exp_bias == 10;
++}
++}  // namespace
++
++// Fable III lightmap-atlas diagnostics: remember the draws into 16_16_16_16
++// render targets since the last resolve, and log them when the resolve writes a
++// signed-integer k_16_16_16_16 texture with exp_bias 10 (the BC1 atlas path).
++namespace {
++struct AtlasDiagDraw {
++  uint64_t vs, ps;
++  uint32_t color_info, mask;
++  uint32_t fetch_index[4];
++  uint32_t fetch[4][6];
++  uint32_t ps_c[3][4];  // PS c0, c48, c255
++};
++std::vector<AtlasDiagDraw> atlas_diag_draws;
++uint32_t atlas_diag_logged = 0;
++}  // namespace
++
+ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint32_t index_count,
+                                       IndexBufferInfo* index_buffer_info,
+                                       bool major_mode_explicit) {
+@@ -2454,6 +2723,126 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     return false;
+   }
+   pipeline_cache_->AnalyzeShaderUcode(*vertex_shader);
++  const bool flicker_trace = REXCVAR_GET(flicker_trace);
++  if (flicker_trace) {
++    g_flicker.Frame(stat_frame_);
++    Shader* ps_for_key = active_pixel_shader();
++    uint64_t vs_hash = vertex_shader->ucode_data_hash();
++    uint64_t ps_hash = ps_for_key ? ps_for_key->ucode_data_hash() : 0;
++    uint32_t ib = regs[XE_GPU_REG_VGT_DMA_BASE];
++    auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
++    if (initiator.source_select != xenos::SourceSelect::kDMA) {
++      ib = 0;
++    }
++    uint32_t vfetch = regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2] & ~3u;
++    uint64_t key = vs_hash * 0x9E3779B97F4A7C15ull ^ ps_hash * 31 ^
++                   (uint64_t(ib) << 20) ^ initiator.num_indices ^ (uint64_t(vfetch) << 7);
++    g_flicker.Received(key, vs_hash, ps_hash, ib, initiator.num_indices, vfetch);
++    if (g_seq_frame != stat_frame_) {
++      g_seq_frame = stat_frame_;
++      g_seq_active = g_occ_logs > 60 && g_seq_frames_dumped < 2;
++      if (g_seq_active) {
++        ++g_seq_frames_dumped;
++      }
++      g_seq_draws = g_seq_zdraws = 0;
++    }
++    if (g_seq_active) {
++      ++g_seq_draws;
++      auto dc = regs.Get<reg::RB_DEPTHCONTROL>();
++      if (dc.z_enable && dc.z_write_enable) {
++        ++g_seq_zdraws;
++      }
++      if (vs_hash == kFable3OcclusionShader || vs_hash == kFable3CullingShader) {
++        REXGPU_INFO("Seq frame {} draw {} memexport vs {:016X} (after {} z-writing draws)",
++                    stat_frame_, g_seq_draws, vs_hash, g_seq_zdraws);
++      }
++    }
++  }
++  // Diagnostic: disable the frustum test of the Fable III culling shader for
++  // this draw, restoring the guest constants afterwards.
++  struct CullTestRestore {
++    D3D12CommandProcessor* self = nullptr;
++    uint32_t regs[5] = {};
++    uint32_t values[5] = {};
++    ~CullTestRestore() {
++      if (!self) {
++        return;
++      }
++      for (uint32_t i = 0; i < 5; ++i) {
++        self->register_file_->values[regs[i]] = values[i];
++      }
++      self->cbuffer_binding_float_vertex_.up_to_date = false;
++    }
++  } cull_test_restore;
++  if (REXCVAR_GET(fable3_cull_test) == 1 &&
++      vertex_shader->ucode_data_hash() == kFable3CullingShader) {
++    uint32_t const_base = regs.Get<reg::SQ_VS_CONST>(XE_GPU_REG_SQ_VS_CONST).base;
++    cull_test_restore.self = this;
++    for (uint32_t i = 0; i < 5; ++i) {
++      uint32_t r = XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * (const_base + 113 + i) + 3;
++      cull_test_restore.regs[i] = r;
++      cull_test_restore.values[i] = register_file_->values[r];
++      float minus_huge = -1.0e30f;
++      std::memcpy(&register_file_->values[r], &minus_huge, sizeof(float));
++    }
++    cbuffer_binding_float_vertex_.up_to_date = false;
++  }
++  struct OcclusionTestRestore {
++    D3D12CommandProcessor* self = nullptr;
++    uint32_t reg = 0, value = 0;
++    ~OcclusionTestRestore() {
++      if (self) {
++        self->WriteRegister(reg, value);
++      }
++    }
++  } occlusion_test_restore;
++  if (flicker_trace && vertex_shader->ucode_data_hash() == kFable3OcclusionShader &&
++      g_occ_last_frame != stat_frame_ && g_occ_logs < 240) {
++    g_occ_last_frame = stat_frame_;
++    ++g_occ_logs;
++    xenos::xe_gpu_texture_fetch_t tf = register_file_->GetTextureFetch(16);
++    uint32_t base = tf.base_address << 12, mips = tf.mip_address << 12;
++    // Latest resolves that touched the base level and the mip levels.
++    int32_t base_frame = -1, mip_frame = -1;
++    uint32_t base_n = 0, mip_n = 0;
++    std::string mip_list;
++    uint32_t n = std::min(g_resolve_count, 512u);
++    for (uint32_t i = 0; i < n; ++i) {
++      const ResolveRecord& r = g_resolves[(g_resolve_count - 1 - i) & 511];
++      if (stat_frame_ - r.frame > 3) continue;
++      bool hits_base = r.address < base + 0x80000 && r.address + r.length > base;
++      bool hits_mips = mips && r.address < mips + 0x30000 && r.address + r.length > mips;
++      if (hits_base) {
++        ++base_n;
++        base_frame = std::max(base_frame, int32_t(r.frame));
++      }
++      if (hits_mips) {
++        ++mip_n;
++        mip_frame = std::max(mip_frame, int32_t(r.frame));
++        if (mip_list.size() < 200) {
++          char b[64];
++          std::snprintf(b, sizeof(b), " f%u:+%X/%X", r.frame, r.address - mips, r.length);
++          mip_list += b;
++        }
++      }
++    }
++    REXGPU_INFO("OccDiag frame {} tf16 base 0x{:08X} mips 0x{:08X} {}x{} fmt {} mip {}-{} "
++                "filter mag {} min {} mip {} | base resolves {} last f{} | mip resolves {} last f{}:{}",
++                stat_frame_, base, mips, tf.size_2d.width + 1, tf.size_2d.height + 1,
++                uint32_t(tf.format), uint32_t(tf.mip_min_level), uint32_t(tf.mip_max_level),
++                uint32_t(tf.mag_filter), uint32_t(tf.min_filter), uint32_t(tf.mip_filter), base_n,
++                base_frame, mip_n, mip_frame, mip_list);
++  }
++  if (REXCVAR_GET(fable3_cull_test) == 2 &&
++      vertex_shader->ucode_data_hash() == kFable3OcclusionShader) {
++    // Fetch constant 16, dword 3: swizzle in bits 1-12, 3 bits per component;
++    // 4 = constant 0.
++    uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 16 * 6 + 3;
++    occlusion_test_restore.self = this;
++    occlusion_test_restore.reg = r;
++    occlusion_test_restore.value = register_file_->values[r];
++    WriteRegister(r, (occlusion_test_restore.value & ~(0xFFFu << 1)) | (0x924u << 1));
++  }
+   // These memexport shaders only read data the CPU wrote, so the CPU can give the
+   // guest their output directly. The draw still runs, only the wait to read the
+   // result back is skipped.
+@@ -2477,6 +2866,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   if (surface_pitch_is_zero && is_rasterization_done) {
+     // Doesn't actually draw.
+     // Unlikely that zero would even really be legal though.
++    if (flicker_trace) g_flicker.Reason(1);
+     return true;
+   }
+   D3D12Shader* pixel_shader = nullptr;
+@@ -2497,6 +2887,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     // cache.
+     if (!memexport_used_vertex) {
+       // This draw has no effect.
++      if (flicker_trace) g_flicker.Reason(2);
+       return true;
+     }
+   }
+@@ -2514,6 +2905,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   }
+   if (!primitive_processing_result.host_draw_vertex_count) {
+     // Nothing to draw.
++    if (flicker_trace) g_flicker.Reason(3);
+     return true;
+   }
+ 
+@@ -2586,6 +2978,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+         !pipeline_cache_->WaitForPipeline(
+             pipeline_handle,
+             uint32_t(std::max(100, REXCVAR_GET(async_pipeline_wait_timeout_ms))))) {
++      if (flicker_trace) g_flicker.Reason(4);
+       return true;
+     }
+   }
+@@ -2595,6 +2988,33 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+       vertex_shader->GetUsedTextureMaskAfterTranslation() |
+       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
+   texture_cache_->RequestTextures(used_texture_mask);
++  {
++    reg::RB_COLOR_INFO ci = regs.Get<reg::RB_COLOR_INFO>();
++    if (pixel_shader && atlas_diag_logged < 40) {
++      if (atlas_diag_draws.size() >= 16) {
++        atlas_diag_draws.erase(atlas_diag_draws.begin());
++      }
++      AtlasDiagDraw d{};
++      d.vs = vertex_shader->ucode_data_hash();
++      d.ps = pixel_shader->ucode_data_hash();
++      d.color_info = ci.value;
++      d.mask = used_texture_mask;
++      uint32_t n = 0, bits = used_texture_mask, j;
++      while (n < 4 && rex::bit_scan_forward(bits, &j)) {
++        bits &= ~(uint32_t(1) << j);
++        d.fetch_index[n] = j;
++        xenos::xe_gpu_texture_fetch_t f = regs.GetTextureFetch(j);
++        std::memcpy(d.fetch[n], &f, sizeof(d.fetch[n]));
++        ++n;
++      }
++      const uint32_t pc[3] = {0, 48, 255};
++      for (uint32_t k = 0; k < 3; ++k) {
++        std::memcpy(d.ps_c[k], &regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X + (256 + pc[k]) * 4],
++                    sizeof(d.ps_c[k]));
++      }
++      atlas_diag_draws.push_back(d);
++    }
++  }
+ 
+   // Bind the pipeline after configuring it and doing everything that may bind
+   // other pipelines.
+@@ -2731,6 +3151,37 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
        return false;
      }
    }
@@ -876,7 +1783,42 @@ index 16d09fa..e40bbb6 100644
    if (memexport_used && memexport_ranges_.empty()) {
      if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
        REXGPU_ERROR(
-@@ -2923,7 +2977,12 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
+@@ -2815,6 +3266,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     SubmitBarriers();
+     PROFILE_DRAW_CALL();
+     PROFILE_VERTICES(primitive_processing_result.host_draw_vertex_count);
++    if (flicker_trace) g_flicker.Issued();
+     deferred_command_list_.D3DDrawInstanced(primitive_processing_result.host_draw_vertex_count, 1,
+                                             0, 0);
+   } else {
+@@ -2874,6 +3326,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     SubmitBarriers();
+     PROFILE_DRAW_CALL();
+     PROFILE_VERTICES(primitive_processing_result.host_draw_vertex_count);
++    if (flicker_trace) g_flicker.Issued();
+     deferred_command_list_.D3DDrawIndexedInstanced(
+         primitive_processing_result.host_draw_vertex_count, 1, 0, 0, 0);
+     if (scratch_index_buffer != nullptr) {
+@@ -2898,6 +3351,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+       // be unknown. Keep invalidation conservative in this case.
+       shared_memory_->RangeWrittenByGpu(0, SharedMemory::kBufferSize);
+     }
++    ++stat_memexport_draws_;
+     if (!memexport_computed_on_cpu &&
+         IsReadbackMemexportEnabled(REXCVAR_GET(d3d12_readback_memexport)) &&
+         !memexport_ranges_.empty()) {
+@@ -2911,6 +3365,10 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+         } else {
+           IssueDraw_MemexportReadbackFullPath(memexport_total_size);
+         }
++        if (REXCVAR_GET(memexport_verify) &&
++            vertex_shader->ucode_data_hash() == kFable3CullingShader) {
++          VerifyFable3CullingOnCpu(*register_file_, *memory_, *vertex_shader);
++        }
+       }
+     }
+   }
+@@ -2923,7 +3381,12 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
      return true;
    }
  
@@ -890,7 +1832,7 @@ index 16d09fa..e40bbb6 100644
    if (!readback_buffer) {
      return true;
    }
-@@ -2931,7 +2990,7 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
+@@ -2931,7 +3394,7 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
    shared_memory_->UseAsCopySource();
    SubmitBarriers();
    ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
@@ -899,7 +1841,7 @@ index 16d09fa..e40bbb6 100644
    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
      deferred_command_list_.D3DCopyBufferRegion(
          readback_buffer, readback_buffer_offset, shared_memory_buffer,
-@@ -2945,17 +3004,25 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
+@@ -2945,17 +3408,53 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
  
    D3D12_RANGE readback_range = {};
    readback_range.Begin = 0;
@@ -915,14 +1857,42 @@ index 16d09fa..e40bbb6 100644
 +  // aren't a multiple of 4 bytes.
 +  const uint8_t* before_bytes = reinterpret_cast<const uint8_t*>(readback_mapping);
 +  const uint8_t* after_bytes = before_bytes + total_size;
++  static uint32_t rb_detail_logs = 0;
    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
 -    std::memcpy(memory_->TranslatePhysical(memexport_range.base_address_dwords << 2),
 -                readback_bytes, memexport_range.size_bytes);
 -    readback_bytes += memexport_range.size_bytes;
 +    uint8_t* guest_bytes = memory_->TranslatePhysical(memexport_range.base_address_dwords << 2);
++    // Diagnostics: guest memory that differs from the GPU's pre-draw copy, and
++    // 32-bit words that would end up mixing guest and exported bytes.
++    uint32_t mismatch = 0, mixed = 0, changed_words = 0;
++    for (uint32_t w = 0; w + 4 <= memexport_range.size_bytes; w += 4) {
++      bool any_changed = false, any_kept_differs = false;
++      for (uint32_t b = w; b < w + 4; ++b) {
++        if (guest_bytes[b] != before_bytes[b]) {
++          ++mismatch;
++        }
++        if (after_bytes[b] != before_bytes[b]) {
++          any_changed = true;
++        } else if (guest_bytes[b] != after_bytes[b]) {
++          any_kept_differs = true;
++        }
++      }
++      changed_words += any_changed;
++      mixed += any_changed && any_kept_differs;
++    }
++    stat_rb_mismatch_ += mismatch;
++    stat_rb_mixed_words_ += mixed;
++    if (REXCVAR_GET(frame_stats_log) && (mismatch || changed_words) && rb_detail_logs < 400) {
++      ++rb_detail_logs;
++      REXGPU_INFO("MemexpRB frame {} base 0x{:08X} size {} changed_words {} guest!=gpu bytes {} mixed {}",
++                  stat_frame_, memexport_range.base_address_dwords << 2, memexport_range.size_bytes,
++                  changed_words, mismatch, mixed);
++    }
 +    for (uint32_t i = 0; i < memexport_range.size_bytes; ++i) {
 +      if (after_bytes[i] != before_bytes[i]) {
 +        guest_bytes[i] = after_bytes[i];
++        ++stat_rb_bytes_;
 +      }
 +    }
 +    before_bytes += memexport_range.size_bytes;
@@ -930,7 +1900,94 @@ index 16d09fa..e40bbb6 100644
    }
  
    D3D12_RANGE readback_write_range = {};
-@@ -3535,6 +3602,15 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3073,15 +3572,66 @@ bool D3D12CommandProcessor::IssueCopy() {
+ #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
+   SCOPE_profile_cpu_f("gpu");
+ #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
++  {
++    reg::RB_COPY_DEST_INFO di = register_file_->Get<reg::RB_COPY_DEST_INFO>();
++    uint32_t dest_base = register_file_->values[XE_GPU_REG_RB_COPY_DEST_BASE];
++    uint32_t dest_phys = dest_base & 0x1FFFFFFF;
++    bool to_atlas = dest_phys >= 0x134F0000 && dest_phys < 0x13990000;
++    if (to_atlas && atlas_diag_logged < 40) {
++      ++atlas_diag_logged;
++      REXGPU_INFO("AtlasDiag: resolve #{} to 0x{:08X} pitch {:08X} dest_info {:08X} "
++                  "color_info {:08X} copy_ctl {:08X}, {} draws",
++                  atlas_diag_logged, dest_base,
++                  register_file_->values[XE_GPU_REG_RB_COPY_DEST_PITCH], di.value,
++                  register_file_->values[XE_GPU_REG_RB_COLOR_INFO],
++                  register_file_->values[XE_GPU_REG_RB_COPY_CONTROL], atlas_diag_draws.size());
++      for (const AtlasDiagDraw& d : atlas_diag_draws) {
++        REXGPU_INFO("AtlasDiag:  vs {:016X} ps {:016X} color_info {:08X} tex_mask {:08X}", d.vs,
++                    d.ps, d.color_info, d.mask);
++        REXGPU_INFO("AtlasDiag:   c0 {:08X} {:08X} {:08X} {:08X} c48 {:08X} {:08X} {:08X} {:08X} "
++                    "c255 {:08X} {:08X} {:08X} {:08X}",
++                    d.ps_c[0][0], d.ps_c[0][1], d.ps_c[0][2], d.ps_c[0][3], d.ps_c[1][0],
++                    d.ps_c[1][1], d.ps_c[1][2], d.ps_c[1][3], d.ps_c[2][0], d.ps_c[2][1],
++                    d.ps_c[2][2], d.ps_c[2][3]);
++        for (uint32_t k = 0; k < 4 && (d.fetch[k][0] | d.fetch[k][1]); ++k) {
++          REXGPU_INFO("AtlasDiag:   fetch {} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
++                      d.fetch_index[k], d.fetch[k][0], d.fetch[k][1], d.fetch[k][2], d.fetch[k][3],
++                      d.fetch[k][4], d.fetch[k][5]);
++        }
++      }
++    }
++    atlas_diag_draws.clear();
++  }
+   if (!BeginSubmission(true)) {
+     return false;
+   }
+   ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
+   if (readback_mode == ReadbackResolveMode::kDisabled &&
+-      !ShouldForceReadbackResolve(register_file_->values[XE_GPU_REG_RB_COPY_DEST_BASE])) {
+-    uint32_t written_address, written_length;
+-    return render_target_cache_->Resolve(*memory_, *shared_memory_, *texture_cache_,
+-                                         written_address, written_length);
++      !ShouldForceReadbackResolve(register_file_->values[XE_GPU_REG_RB_COPY_DEST_BASE]) &&
++      !IsLightmapAtlasResolve(*register_file_)) {
++    uint32_t written_address = 0, written_length = 0;
++    bool resolved = render_target_cache_->Resolve(*memory_, *shared_memory_, *texture_cache_,
++                                                  written_address, written_length);
++    if (REXCVAR_GET(flicker_trace) && g_seq_active) {
++      REXGPU_INFO("Seq frame {} resolve after {} draws ({} z-writing): dest 0x{:08X} len {:X} "
++                  "copy_ctl {:08X} dest_info {:08X} depth_info {:08X} color_info {:08X} "
++                  "surface_info {:08X}",
++                  stat_frame_, g_seq_draws, g_seq_zdraws, written_address, written_length,
++                  register_file_->values[XE_GPU_REG_RB_COPY_CONTROL],
++                  register_file_->values[XE_GPU_REG_RB_COPY_DEST_INFO],
++                  register_file_->values[XE_GPU_REG_RB_DEPTH_INFO],
++                  register_file_->values[XE_GPU_REG_RB_COLOR_INFO],
++                  register_file_->values[XE_GPU_REG_RB_SURFACE_INFO]);
++      g_seq_zdraws = 0;
++    }
++    if (REXCVAR_GET(flicker_trace) && written_length) {
++      g_resolves[g_resolve_count++ & 511] = {
++          stat_frame_, written_address & 0x1FFFFFFF, written_length,
++          register_file_->values[XE_GPU_REG_RB_COPY_DEST_INFO],
++          register_file_->values[XE_GPU_REG_RB_COPY_CONTROL],
++          register_file_->values[XE_GPU_REG_RB_DEPTH_INFO]};
++    }
++    return resolved;
+   }
+   return IssueCopy_ReadbackResolvePath();
+ }
+@@ -3270,8 +3820,14 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
+   }
+ 
+   ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
++  // The atlas blocks must reach the CPU before it copies them (same frame), so
++  // never use the previous frame's data for them.
+   bool use_delayed_sync =
+-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
++      (readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome) &&
++      !IsLightmapAtlasResolve(*register_file_);
++  if (!use_delayed_sync && readback_mode == ReadbackResolveMode::kSome) {
++    readback_mode = ReadbackResolveMode::kFull;
++  }
+   uint32_t read_index = write_index;
+   if (use_delayed_sync) {
+     read_index = 1 - write_index;
+@@ -3535,6 +4091,15 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
  
    if (is_opening_frame) {
      frame_open_ = true;
@@ -946,7 +2003,7 @@ index 16d09fa..e40bbb6 100644
  
      // Reset bindings that depend on the data stored in the pools.
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
-@@ -3596,6 +3672,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+@@ -3596,6 +4161,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
    }
  
    bool is_closing_frame = is_swap && frame_open_;
@@ -954,7 +2011,7 @@ index 16d09fa..e40bbb6 100644
  
    if (is_closing_frame) {
      texture_cache_->EndFrame();
-@@ -3697,6 +3774,14 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+@@ -3697,6 +4263,14 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
      }
    }
  
@@ -969,7 +2026,7 @@ index 16d09fa..e40bbb6 100644
    return true;
  }
  
-@@ -3897,7 +3982,7 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -3897,7 +4471,7 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
                                                     : xenos::CompareFunction::kAlways;
    flags |= uint32_t(alpha_test_function) << DxbcShaderTranslator::kSysFlag_AlphaPassIfLess_Shift;
    // Gamma writing.
@@ -978,7 +2035,7 @@ index 16d09fa..e40bbb6 100644
      for (uint32_t i = 0; i < 4; ++i) {
        if (color_infos[i].color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
          flags |= DxbcShaderTranslator::kSysFlag_ConvertColor0ToGamma << i;
-@@ -3986,6 +4071,15 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -3986,6 +4560,15 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
    }
  
@@ -994,7 +2051,7 @@ index 16d09fa..e40bbb6 100644
    // Point size.
    if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
      auto pa_su_point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
-@@ -4034,6 +4128,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4034,6 +4617,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      uint32_t texture_signs_mask = uint32_t(0b11111111) << texture_signs_shift;
      dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
      texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
@@ -1006,7 +2063,7 @@ index 16d09fa..e40bbb6 100644
      textures_resolution_scaled |=
          uint32_t(texture_cache_->IsActiveTextureResolutionScaled(texture_index)) << texture_index;
    }
-@@ -4079,17 +4178,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4079,17 +4667,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      reg::RB_COLOR_INFO color_info = color_infos[i];
      // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
      int32_t color_exp_bias = color_info.color_exp_bias;
@@ -1035,7 +2092,7 @@ index 16d09fa..e40bbb6 100644
      dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
      system_constants_.color_exp_bias[i] = color_exp_bias_scale;
      if (edram_rov_used) {
-@@ -4117,6 +4222,13 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4117,6 +4711,13 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      }
    }
  
@@ -1049,7 +2106,7 @@ index 16d09fa..e40bbb6 100644
    if (edram_rov_used) {
      uint32_t depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
      dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
-@@ -4687,8 +4799,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4687,8 +5288,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        view_count_partial_update += texture_count_pixel;
      }
      // Shared memory SRV and null UAV + null SRV and shared memory UAV +
@@ -1060,7 +2117,7 @@ index 16d09fa..e40bbb6 100644
      if (edram_rov_used) {
        // + EDRAM UAV in two tables (with the shared memory SRV and with the
        // shared memory UAV).
-@@ -4741,12 +4853,16 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4741,12 +5342,16 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        ui::d3d12::util::CreateBufferRawUAV(device, view_cpu_handle, nullptr, 0);
        view_cpu_handle.ptr += descriptor_size_view;
        view_gpu_handle.ptr += descriptor_size_view;
@@ -1078,7 +2135,7 @@ index 16d09fa..e40bbb6 100644
        gpu_handle_shared_memory_uav_and_edram_ = view_gpu_handle;
        ui::d3d12::util::CreateBufferRawSRV(device, view_cpu_handle, nullptr, 0);
        view_cpu_handle.ptr += descriptor_size_view;
-@@ -4754,6 +4870,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4754,6 +5359,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        shared_memory_->WriteRawUAVDescriptor(view_cpu_handle);
        view_cpu_handle.ptr += descriptor_size_view;
        view_gpu_handle.ptr += descriptor_size_view;
@@ -1089,10 +2146,20 @@ index 16d09fa..e40bbb6 100644
          render_target_cache_->WriteEdramUintPow2UAVDescriptor(view_cpu_handle, 2);
          view_cpu_handle.ptr += descriptor_size_view;
 diff --git a/src/graphics/d3d12/pipeline_cache.cpp b/src/graphics/d3d12/pipeline_cache.cpp
-index 86568fd..08a1774 100644
+index 86568fd..5b27c6b 100644
 --- a/src/graphics/d3d12/pipeline_cache.cpp
 +++ b/src/graphics/d3d12/pipeline_cache.cpp
-@@ -110,13 +110,16 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
+@@ -54,6 +54,9 @@
+ 
+ REXCVAR_DEFINE_BOOL(d3d12_dxbc_disasm, false, "GPU/D3D12", "Dump DXBC disassembly");
+ 
++REXCVAR_DEFINE_INT32(depth_equal_relaxed, 0, "GPU/D3D12",
++                     "Experiment: replace the EQUAL depth test with LEQUAL (1) or GEQUAL (2).");
++
+ REXCVAR_DEFINE_BOOL(d3d12_dxbc_disasm_dxilconv, false, "GPU/D3D12",
+                     "Dump DXIL conversion disassembly");
+ 
+@@ -110,13 +113,16 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
  
    shader_translator_ = std::make_unique<DxbcShaderTranslator>(
        provider.GetAdapterVendorID(), bindless_resources_used_, edram_rov_used,
@@ -1115,7 +2182,7 @@ index 86568fd..08a1774 100644
  }
  
  PipelineCache::~PipelineCache() {
-@@ -903,6 +906,39 @@ DxbcShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
+@@ -903,6 +909,39 @@ DxbcShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
          modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
        }
      }
@@ -1155,7 +2222,24 @@ index 86568fd..08a1774 100644
    }
  
    return modification;
-@@ -2868,6 +2904,12 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
+@@ -1455,6 +1494,16 @@ bool PipelineCache::GetCurrentStateDescription(
+     if (bound_depth_and_color_render_target_bits & 1) {
+       if (normalized_depth_control.z_enable) {
+         description_out.depth_func = normalized_depth_control.zfunc;
++        // Experiment: a depth pre-pass followed by an EQUAL test fails where
++        // the two passes' positions differ by rounding. 1 = LEQUAL, 2 = GEQUAL.
++        if (description_out.depth_func == xenos::CompareFunction::kEqual) {
++          int32_t relax = REXCVAR_GET(depth_equal_relaxed);
++          if (relax == 1) {
++            description_out.depth_func = xenos::CompareFunction::kLessEqual;
++          } else if (relax == 2) {
++            description_out.depth_func = xenos::CompareFunction::kGreaterEqual;
++          }
++        }
+         description_out.depth_write = normalized_depth_control.z_write_enable;
+       } else {
+         description_out.depth_func = xenos::CompareFunction::kAlways;
+@@ -2868,6 +2917,12 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
          state_desc.PS.pShaderBytecode = shaders::float24_truncate_ps;
          state_desc.PS.BytecodeLength = sizeof(shaders::float24_truncate_ps);
        }
@@ -1194,6 +2278,27 @@ index e2983a4..c6074c5 100644
  REXCVAR_DEFINE_BOOL(gpu_debug_markers, false, "GPU",
                      "Insert debug markers into GPU command streams for tools "
                      "like PIX and RenderDoc. Automatically enabled when "
+diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
+index e6885ce..4ec2362 100644
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -302,6 +302,16 @@ void GraphicsSystem::EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_siz
+   command_processor_->EnableReadPointerWriteBack(ptr, block_size_log2);
+ }
+ 
++void GraphicsSystem::OnGuestSwap() {
++  if (command_processor_) {
++    command_processor_->OnGuestSwap();
++  }
++}
++
++bool GraphicsSystem::WaitForSubmittedCommands(uint32_t timeout_ms) {
++  return command_processor_ ? command_processor_->WaitForSubmittedCommands(timeout_ms) : true;
++}
++
+ void GraphicsSystem::SetInterruptCallback(uint32_t callback, uint32_t user_data) {
+   interrupt_callback_ = callback;
+   interrupt_callback_data_ = user_data;
 diff --git a/src/graphics/pipeline/render_target/cache.cpp b/src/graphics/pipeline/render_target/cache.cpp
 index 953c5fd..4673375 100644
 --- a/src/graphics/pipeline/render_target/cache.cpp
@@ -4107,6 +5212,55 @@ index a7d508a..c19da50 100644
  void DxbcShaderTranslator::PreClampedFloat32To7e3(dxbc::Assembler& a, uint32_t f10_temp,
                                                    uint32_t f10_temp_component, uint32_t f32_temp,
                                                    uint32_t f32_temp_component, uint32_t temp_temp,
+diff --git a/src/graphics/pipeline/shader/interpreter.cpp b/src/graphics/pipeline/shader/interpreter.cpp
+index cc726b7..2922241 100644
+--- a/src/graphics/pipeline/shader/interpreter.cpp
++++ b/src/graphics/pipeline/shader/interpreter.cpp
+@@ -95,8 +95,9 @@ void ShaderInterpreter::Execute() {
+             }
+             if (fetch_instr.opcode() == ucode::FetchOpcode::kVertexFetch) {
+               ExecuteVertexFetchInstruction(fetch_instr.vertex_fetch());
++            } else if (fetch_instr.opcode() == ucode::FetchOpcode::kTextureFetch) {
++              ExecuteTextureFetchInstruction(fetch_instr.texture_fetch());
+             } else {
+-              // Not supporting texture fetching (very complex).
+               float zero_result[4] = {};
+               StoreFetchResult(fetch_instr.dest(), fetch_instr.is_dest_relative(),
+                                fetch_instr.dest_swizzle(), zero_result);
+@@ -915,6 +916,33 @@ void ShaderInterpreter::StoreFetchResult(uint32_t dest, bool is_dest_relative, u
+   }
+ }
+ 
++void ShaderInterpreter::ExecuteTextureFetchInstruction(ucode::TextureFetchInstruction instr) {
++  // Only what memexport verification needs: 2D point-sampled fetches with
++  // unnormalized coordinates from linear 8-bit textures. Anything else gives 0.
++  float result[4] = {};
++  xenos::xe_gpu_texture_fetch_t fetch = register_file_.GetTextureFetch(instr.fetch_constant_index());
++  if (instr.dimension() == xenos::FetchOpDimension::k2D && instr.unnormalized_coordinates() &&
++      !fetch.tiled && fetch.format == xenos::TextureFormat::k_8) {
++    const float* src = GetTempRegister(instr.src(), instr.is_src_relative());
++    uint32_t swizzle = instr.src_swizzle();
++    float u = src[swizzle & 3] + instr.offset_x();
++    float v = src[(swizzle >> 2) & 3] + instr.offset_y();
++    int32_t width = int32_t(fetch.size_2d.width) + 1;
++    int32_t height = int32_t(fetch.size_2d.height) + 1;
++    int32_t x = std::min(std::max(int32_t(std::floor(u)), 0), width - 1);
++    int32_t y = std::min(std::max(int32_t(std::floor(v)), 0), height - 1);
++    uint32_t pitch = std::max(uint32_t(fetch.pitch) << 5, uint32_t(width));
++    const uint8_t* texels = memory_.TranslatePhysical<const uint8_t*>(fetch.base_address << 12);
++    float texel = texels ? float(texels[y * pitch + x]) * (1.0f / 255.0f) : 0.0f;
++    float components[6] = {texel, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f};
++    for (uint32_t i = 0; i < 4; ++i) {
++      uint32_t select = (fetch.swizzle >> (3 * i)) & 7;
++      result[i] = components[std::min(select, uint32_t(5))];
++    }
++  }
++  StoreFetchResult(instr.dest(), instr.is_dest_relative(), instr.dest_swizzle(), result);
++}
++
+ void ShaderInterpreter::ExecuteVertexFetchInstruction(ucode::VertexFetchInstruction instr) {
+   // FIXME(Triang3l): Bit scan loops over components cause a link-time
+   // optimization internal error in Visual Studio 2019, mainly in the format
 diff --git a/src/graphics/pipeline/shader/translator.cpp b/src/graphics/pipeline/shader/translator.cpp
 index e472251..904397b 100644
 --- a/src/graphics/pipeline/shader/translator.cpp
@@ -4168,11 +5322,15 @@ index e472251..904397b 100644
        // Constant and temporary register.
  
 diff --git a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
-index 76f5600..5eeb3a6 100644
+index 76f5600..eff69e2 100644
 --- a/src/graphics/pipeline/texture/cache.cpp
 +++ b/src/graphics/pipeline/texture/cache.cpp
-@@ -11,6 +11,9 @@
+@@ -9,8 +9,13 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
  
++#include <cstdio>
++#include <string>
  #include <algorithm>
  #include <cstdint>
 +#include <cstring>
@@ -4181,7 +5339,7 @@ index 76f5600..5eeb3a6 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -435,6 +438,54 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+@@ -435,6 +440,136 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
      }
    }
  
@@ -4198,9 +5356,49 @@ index 76f5600..5eeb3a6 100644
 +    for (uint32_t i = 0; i < base_size; ++i) {
 +      zero_bytes += guest[i] == 0;
 +    }
-+    REXGPU_INFO("Lightmap16 load: base 0x{:08X} {}x{} size 0x{:X} zero {:.1f}%", base_address,
-+                texture_key.GetWidth(), texture_key.GetHeight(), base_size,
-+                base_size ? 100.0 * zero_bytes / base_size : 0.0);
++    // BC1 view of the 64-bit texels (guest words are big-endian): blocks whose
++    // two endpoints both have blue = 0 (the green atlas tiles).
++    uint32_t blk_nz = 0, blk_blue0 = 0;
++    for (uint32_t i = 0; i + 8 <= base_size; i += 8) {
++      uint32_t c0 = (uint32_t(guest[i]) << 8) | guest[i + 1];
++      uint32_t c1 = (uint32_t(guest[i + 2]) << 8) | guest[i + 3];
++      bool any = false;
++      for (uint32_t k = 0; k < 8; ++k) any |= guest[i + k] != 0;
++      if (!any) continue;
++      ++blk_nz;
++      if (!(c0 & 31) && !(c1 & 31) && (c0 | c1)) ++blk_blue0;
++    }
++    uint32_t lm_pages = 0;
++    uint32_t lm_gpu_pages =
++        shared_memory().CountGpuWrittenPages(base_address & 0x1FFFFFFF, base_size, &lm_pages);
++    REXGPU_INFO("Lightmap16 load: base 0x{:08X} {}x{} size 0x{:X} zero {:.1f}% blue0 {}/{} "
++                "({:.1f}%) gpu-written pages {}/{}",
++                base_address, texture_key.GetWidth(), texture_key.GetHeight(), base_size,
++                base_size ? 100.0 * zero_bytes / base_size : 0.0, blk_blue0, blk_nz,
++                blk_nz ? 100.0 * blk_blue0 / blk_nz : 0.0, lm_gpu_pages, lm_pages);
++    if (base_size < 0x100000 && blk_nz && blk_blue0 * 5 > blk_nz) {
++      static uint32_t green_src_dumps = 0;
++      if (green_src_dumps < 8) {
++        ++green_src_dumps;
++        char name[64];
++        std::snprintf(name, sizeof(name), "src_%08X_%u.bin", base_address, green_src_dumps);
++        if (FILE* f = std::fopen(name, "wb")) {
++          std::fwrite(guest, 1, base_size, f);
++          std::fclose(f);
++        }
++      }
++    }
++    if (base_size >= 0x100000) {
++      static uint32_t pool_dumps = 0;
++      if (pool_dumps < 4) {
++        ++pool_dumps;
++        std::string name = "pool_cpu_" + std::to_string(pool_dumps) + ".bin";
++        if (FILE* f = std::fopen(name.c_str(), "wb")) {
++          std::fwrite(guest, 1, base_size, f);
++          std::fclose(f);
++        }
++      }
++    }
 +    if (base_size && zero_bytes == base_size) {
 +      // Look at the same physical range through each virtual view, to tell a
 +      // view aliasing problem from data that was never written.
@@ -4233,10 +5431,52 @@ index 76f5600..5eeb3a6 100644
 +    }
 +  }
 +
++  // Diagnostics (Fable III lightmap atlas, DXT1 2048x2048): how many BC1 blocks
++  // in the CPU-side guest memory have blue = 0 in both endpoints (the green
++  // tiles), and whether the pages were written by the GPU (resolves) or the CPU.
++  if (texture_key.format == xenos::TextureFormat::k_DXT1 && !texture_key.scaled_resolve &&
++      pending_load.load_base && texture_key.GetWidth() == 2048 &&
++      texture_key.GetHeight() == 2048) {
++    static uint32_t atlas_logs = 0;
++    if (atlas_logs < 60) {
++      ++atlas_logs;
++      uint32_t base_address = texture_key.base_page << 12;
++      uint32_t base_size = texture.GetGuestBaseSize();
++      const uint8_t* guest =
++          shared_memory().guest_memory().TranslatePhysical<const uint8_t*>(base_address);
++      uint32_t blocks = 0, nonzero = 0, blue0 = 0;
++      for (uint32_t i = 0; i + 8 <= base_size; i += 8) {
++        // Guest DXT1 is 8in16 big-endian.
++        uint32_t c0 = (uint32_t(guest[i]) << 8) | guest[i + 1];
++        uint32_t c1 = (uint32_t(guest[i + 2]) << 8) | guest[i + 3];
++        ++blocks;
++        bool any = false;
++        for (uint32_t k = 0; k < 8; ++k) any |= guest[i + k] != 0;
++        if (!any) continue;
++        ++nonzero;
++        if (!(c0 & 31) && !(c1 & 31) && (c0 | c1)) ++blue0;
++      }
++      uint32_t pages = 0;
++      uint32_t gpu_pages =
++          shared_memory().CountGpuWrittenPages(base_address & 0x1FFFFFFF, base_size, &pages);
++      REXGPU_INFO("AtlasDXT1 load #{}: base 0x{:08X} mip 0x{:08X} nonzero {}/{} blue0 {} ({:.1f}%) "
++                  "gpu-written pages {}/{}",
++                  atlas_logs, base_address, texture_key.mip_page << 12, nonzero, blocks, blue0,
++                  nonzero ? 100.0 * blue0 / nonzero : 0.0, gpu_pages, pages);
++      if (atlas_logs <= 6 || (atlas_logs % 10) == 0) {
++        std::string name = "atlas_cpu_" + std::to_string(atlas_logs) + ".bin";
++        if (FILE* f = std::fopen(name.c_str(), "wb")) {
++          std::fwrite(guest, 1, base_size, f);
++          std::fclose(f);
++        }
++      }
++    }
++  }
++
    if (!LoadTextureDataFromResidentMemoryImpl(texture, pending_load.load_base,
                                               pending_load.load_mips)) {
      return false;
-@@ -492,6 +543,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
+@@ -492,6 +627,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
      TextureBinding& binding = texture_bindings_[index];
      xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(index);
      TextureKey old_key = binding.key;
@@ -4244,7 +5484,7 @@ index 76f5600..5eeb3a6 100644
      uint8_t old_swizzled_signs = binding.swizzled_signs;
      BindingInfoFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
      texture_bindings_in_sync_ |= index_bit;
-@@ -504,6 +556,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
+@@ -504,6 +640,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
      }
      uint32_t old_host_swizzle = binding.host_swizzle;
      binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
@@ -4252,7 +5492,7 @@ index 76f5600..5eeb3a6 100644
  
      // Check if need to load the unsigned and the signed versions of the texture
      // (if the format is emulated with different host bit representations for
-@@ -513,7 +566,8 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
+@@ -513,7 +650,8 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
      bool any_sign_was_signed = texture_util::IsAnySignSigned(old_swizzled_signs);
      bool any_sign_is_not_signed = texture_util::IsAnySignNotSigned(binding.swizzled_signs);
      bool any_sign_is_signed = texture_util::IsAnySignSigned(binding.swizzled_signs);
@@ -4262,7 +5502,7 @@ index 76f5600..5eeb3a6 100644
          any_sign_is_not_signed != any_sign_was_not_signed ||
          any_sign_is_signed != any_sign_was_signed) {
        bindings_changed |= index_bit;
-@@ -620,6 +674,21 @@ void TextureCache::TextureKey::LogAction(const char* action) const {
+@@ -620,6 +758,21 @@ void TextureCache::TextureKey::LogAction(const char* action) const {
  }
  
  void TextureCache::Texture::LogAction(const char* action) const {
@@ -4284,7 +5524,7 @@ index 76f5600..5eeb3a6 100644
    REXGPU_TRACE(
        "{} {} {}{}x{}x{} {} {} texture with {} {}packed mip level{}, "
        "base at 0x{:08X} (pitch {}, size 0x{:08X}), mips at 0x{:08X} (size "
-@@ -688,20 +757,36 @@ TextureCache::Texture::~Texture() {
+@@ -688,20 +841,36 @@ TextureCache::Texture::~Texture() {
  
  void TextureCache::Texture::MakeUpToDateAndWatch(
      const std::unique_lock<std::recursive_mutex>& global_lock) {
@@ -4329,7 +5569,17 @@ index 76f5600..5eeb3a6 100644
    }
  }
  
-@@ -880,6 +965,74 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
+@@ -877,9 +1046,84 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
+   }
+   COUNT_profile_set("gpu/texture_cache/textures", textures_.size());
+   texture->LogAction("Created");
++  // Diagnostic (Fable III): watch CPU writes to the 24x24 k_8 visibility mask
++  // read by the culling memexport shader.
++  if (key.GetWidth() == 24 && key.GetHeight() == 24 && !key.tiled &&
++      key.format == xenos::TextureFormat::k_8) {
++    shared_memory().guest_memory().debug_write_watch_base = key.base_page << 12;
++    shared_memory().guest_memory().debug_write_watch_size = 24 * 256;
++  }
    return texture;
  }
  
@@ -4404,7 +5654,7 @@ index 76f5600..5eeb3a6 100644
  bool TextureCache::LoadTextureData(Texture& texture) {
    PendingTextureLoad pending_load;
    PendingSharedMemoryRange pending_ranges[2];
-@@ -938,15 +1091,28 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
+@@ -938,15 +1182,28 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
      // No texture data at all.
      return;
    }
@@ -4439,7 +5689,7 @@ index 76f5600..5eeb3a6 100644
      }
      assert_false(fetch.tiled);
      if (fetch.tiled) {
-@@ -977,7 +1143,7 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
+@@ -977,7 +1234,7 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
    key_out.width_minus_1 = width_minus_1;
    key_out.height_minus_1 = height_minus_1;
    key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
@@ -69004,6 +70254,20 @@ index 5a572ce..c204799 100644
  REX_EXPORT_STUB(__imp__XamShowMarketplaceGetOrderReceipts);
  REX_EXPORT_STUB(__imp__XamShowMarketplacePurchaseOrderUI);
  REX_EXPORT_STUB(__imp__XamShowMarketplacePurchaseOrderUIEx);
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_video.cpp b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+index 0fa60cb..636ee02 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -425,6 +425,9 @@ void VdSwap_entry(mapped_void buffer_ptr,      // ptr into primary ringbuffer
+                   mapped_u32 texture_format_ptr, mapped_u32 color_space_ptr, mapped_u32 width,
+                   mapped_u32 height) {
+   load_profile::NoteSwap();
++  if (auto* graphics_system = REX_KERNEL_STATE()->emulator()->graphics_system()) {
++    graphics_system->OnGuestSwap();
++  }
+   // All of these parameters are REQUIRED.
+   assert(buffer_ptr);
+   assert(fetch_ptr);
 diff --git a/src/system/rexruntime.def b/src/system/rexruntime.def
 index 3814629..ad6220a 100644
 --- a/src/system/rexruntime.def
@@ -69027,150 +70291,77 @@ index 3814629..ad6220a 100644
 +__imp__XamShowGameInviteUI
 +__imp__XamShowMarketplaceDownloadItemsUI
 +__imp__XamUserGetDeviceContext
-diff --git a/include/rex/graphics/xenos_zpd_report.h b/include/rex/graphics/xenos_zpd_report.h
-new file mode 100644
-index 0000000..52788a7
---- /dev/null
-+++ b/include/rex/graphics/xenos_zpd_report.h
-@@ -0,0 +1,141 @@
-+/**
-+ ******************************************************************************
-+ * Xenia : Xbox 360 Emulator Research Project                                 *
-+ ******************************************************************************
-+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
-+ * Released under the BSD license - see LICENSE in the root for more details. *
-+ ******************************************************************************
-+ *
-+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
-+ */
-+
-+#pragma once
-+
-+#include <algorithm>
-+#include <cstdint>
-+
-+#include <rex/graphics/xenos.h>
-+
-+namespace rex::graphics {
-+
-+// One EVENT_WRITE_ZPD occlusion query sample counter report.
-+//
-+// Z-Pass Done (ZPD) reports are a headache to emulate for a few reasons:
-+//
-+// 1. D3D has two ZPD occlusion query APIs, and some titles use both.
-+//    - A conventional query brackets a draw interval within BEGIN and END calls
-+//      then reads the result back with GetData.
-+//    - QueryBatch writes a cumulative counter snapshot for every Issue call.
-+//      Lock readies the snapshot and results are gotten by subtracting adjacent
-+//      slots. So N intervals need N + 1 reports:
-+//        Issue, draw_A, Issue, draw_B, Issue
-+//
-+// 2. Xenos doesn't have a hardware counter for each query. EVENT_WRITE_ZPD
-+//    writes the counters to RB_SAMPLE_COUNT_ADDR, and D3D subtracts the BEGIN
-+//    report from the END report in software to get the sample counts. So we
-+//    have to track every interval between writes, including ones that aren't
-+//    bracketed by BEGIN and END.
-+//
-+// 3. Each report contains four counters, each with A and B lanes:
-+//    - ZFail: samples that fail depth
-+//    - ZPass: samples that pass depth
-+//    - StencilFail: samples that fail stencil
-+//    - Total: ZFail + ZPass + StencilFail
-+//
-+//    D3D sums A and B. The exact meaning of the A/B lane split still isn't
-+//    known. But for every 50 titles that merely ask for the summed ZPass,
-+//    there's one example like 425307EC that masks each lane to 24 bits before
-+//    summing, so we need to evenly split the counts. Samples rejected by hi-Z
-+//    or hi-stencil aren't included in ZFail or StencilFail respectively.
-+//
-+// Modern PC GPUs can only count ZPass. For finicky titles that need the other
-+// counts, ROV & FSI can count them all in shader at the cost of heavy atomics
-+// (see occlusion_query_full_counters) and RTV & FBO can supplement ZPass with
-+// pre-test coverage for an approximate Total, but can't distinguish ZFail from
-+// StencilFail.
-+struct XenosZPDReport {
-+  // Host counter buffer slot layout, one slot per pool query index.
-+  enum CounterIndex : uint32_t {
-+    kTotal,
-+    kZFail,
-+    kZPass,
-+    kStencilFail,
-+    kCount,
-+  };
-+  static constexpr uint32_t kCounterSizeBytes = kCount * sizeof(uint32_t);
-+
-+  uint64_t z_fail = 0;
-+  uint64_t z_pass = 0;
-+  uint64_t stencil_fail = 0;
-+  uint64_t total() const { return z_fail + z_pass + stencil_fail; }
-+
-+  bool operator==(const XenosZPDReport& other) const = default;
-+
-+  XenosZPDReport& operator+=(const XenosZPDReport& other) {
-+    z_fail += other.z_fail;
-+    z_pass += other.z_pass;
-+    stencil_fail += other.stencil_fail;
-+    return *this;
+diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
+index 06fbb15..d4ab5c4 100644
+--- a/src/system/xmemory.cpp
++++ b/src/system/xmemory.cpp
+@@ -9,6 +9,17 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++#include <cstdio>
++#include <string>
+ #include <algorithm>
+ #include <cstring>
+ #include <utility>
+@@ -556,6 +567,51 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
+     return false;
+   }
+ 
++  // Fable III lightmap diagnostics: log who writes the streamed lightmap tile
++  // textures (physical 0x12440000-0x12580000), as offsets into the game exe.
++#if defined(_WIN32)
++  if (is_write) {
++    uint32_t phys = virtual_address & 0x1FFFFFFF;
++    static uint32_t lm_writer_logs = 0;
++    static uint32_t mask_writer_logs = 0;
++    if (debug_write_watch_size && phys - debug_write_watch_base < debug_write_watch_size &&
++        mask_writer_logs < 40) {
++      ++mask_writer_logs;
++      void* frames[32];
++      USHORT n = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
++      uintptr_t exe_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
++      std::string list;
++      for (USHORT i = 0; i < n; ++i) {
++        uintptr_t a = reinterpret_cast<uintptr_t>(frames[i]);
++        if (a >= exe_base && a < exe_base + 0x10000000) {
++          char buf[24];
++          std::snprintf(buf, sizeof(buf), " +%llX", static_cast<unsigned long long>(a - exe_base));
++          list += buf;
++        }
++      }
++      REXSYS_INFO("MaskWriter: write 0x{:08X} thread 0x{:X} exe frames:{}", virtual_address,
++                  rex::thread::current_thread_id(), list);
++    }
++    if (phys >= 0x12440000 && phys < 0x12580000 && lm_writer_logs < 60) {
++      ++lm_writer_logs;
++      void* frames[32];
++      USHORT n = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
++      uintptr_t exe_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
++      std::string list;
++      for (USHORT i = 0; i < n; ++i) {
++        uintptr_t a = reinterpret_cast<uintptr_t>(frames[i]);
++        if (a >= exe_base && a < exe_base + 0x10000000) {
++          char buf[24];
++          std::snprintf(buf, sizeof(buf), " +%llX", static_cast<unsigned long long>(a - exe_base));
++          list += buf;
++        }
++      }
++      REXSYS_INFO("LMWriter: write 0x{:08X} thread 0x{:X} exe frames:{}", virtual_address,
++                  rex::thread::current_thread_id(), list);
++    }
 +  }
++#endif
 +
-+  // Native host occlusion query. ZPass only.
-+  static XenosZPDReport FromNativeQuery(uint64_t passed) {
-+    XenosZPDReport report;
-+    report.z_pass = passed;
-+    return report;
-+  }
-+  // Native query ZPass plus the pre-test coverage counted from Total, if
-+  // occlusion_query_full_counters.
-+  // Rejected samples go in ZFail - the host can't tell them from StencilFail.
-+  static XenosZPDReport FromNativeQueryAndTotal(uint64_t passed, uint64_t coverage) {
-+    XenosZPDReport report;
-+    report.z_pass = passed;
-+    report.z_fail = std::max(coverage, passed) - passed;
-+    return report;
-+  }
-+
-+  // Counter slot filled by the interlock shaders.
-+  static XenosZPDReport FromCounterSlot(const uint32_t* slot) {
-+    XenosZPDReport report;
-+    report.z_fail = slot[kZFail];
-+    report.z_pass = slot[kZPass];
-+    report.stencil_fail = slot[kStencilFail];
-+    return report;
-+  }
-+
-+  // Divides host counts by the draw scale area, rounding to nearest.
-+  XenosZPDReport Normalized(uint32_t scale_area) const {
-+    auto normalize = [scale_area](uint64_t count) {
-+      return scale_area <= 1 || !count
-+                 ? count
-+                 : std::max<uint64_t>(1, (count + (scale_area >> 1)) / scale_area);
-+    };
-+    XenosZPDReport report;
-+    report.z_fail = normalize(z_fail);
-+    report.z_pass = normalize(z_pass);
-+    report.stencil_fail = normalize(stencil_fail);
-+    return report;
-+  }
-+
-+  // Writes the report to guest memory, each counter split across the A and B
-+  // lanes. Low 32 bits only, the hardware counters wrap and so do we.
-+  // GetData (usually) wakes on the ZPass lanes and QueryBatch Lock on ZPass_A
-+  // or StencilFail_B, so those four are written last, in one copy.
-+  void WriteTo(xenos::xe_gpu_depth_sample_counts* guest) const {
-+    auto lane_a = [](uint64_t count) { return uint32_t(count) - (uint32_t(count) >> 1); };
-+    auto lane_b = [](uint64_t count) { return uint32_t(count) >> 1; };
-+    guest->Total_A = lane_a(total());
-+    guest->Total_B = lane_b(total());
-+    guest->ZFail_A = lane_a(z_fail);
-+    guest->ZFail_B = lane_b(z_fail);
-+    xenos::xe_gpu_depth_sample_counts values;
-+    values.ZPass_A = lane_a(z_pass);
-+    values.ZPass_B = lane_b(z_pass);
-+    values.StencilFail_A = lane_a(stencil_fail);
-+    values.StencilFail_B = lane_b(stencil_fail);
-+    std::memcpy(&guest->ZPass_A, &values.ZPass_A,
-+                sizeof(values) - offsetof(xenos::xe_gpu_depth_sample_counts, ZPass_A));
-+  }
-+};
-+
-+}  // namespace rex::graphics
+   // Access violation callbacks from the guest are triggered when the global
+   // critical region mutex is locked once.
+   //

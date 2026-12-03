@@ -24,7 +24,7 @@ readback_memexport = true
 
 # --- Fork-only shortcuts: off (Xenia has none of these) -----------------------
 dxbc_clamp_relative_float_constants = false
-readback_memexport_fast = false
+readback_memexport_fast = true
 direct_host_resolve = false
 skip_depth_clear_transfers = false
 terrain_tess_cpu = false
@@ -37,3 +37,14 @@ skinning_cpu = false
 occlusion_query_enable = false
 occlusion_query_fake_lower_threshold = 4000
 occlusion_query_fake_upper_threshold = 5000
+
+# 2026-12-03: streamed lightmap tiles wait for the emulated GPU before the
+# worker thread reuses their scratch buffer (fixes green/white lightmap blocks),
+# and the guest CPU may run at most one frame ahead of the GPU.
+lightmap_stream_sync = true
+gpu_max_frames_ahead = 1
+
+# 2026-12-03: the game's GPU occlusion test (memexport VS A2B8940498EECECB)
+# wrongly hides visible scenery while the camera moves (same in Xenia).
+# 2 = that test never hides anything. Costs some GPU time.
+fable3_cull_test = 2
