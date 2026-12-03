@@ -13,6 +13,7 @@ include(generated/rexglue.cmake)
 
 set(FABLE3_SOURCES
     src/main.cpp
+    src/crash_handler.cpp
 )
 
 if(WIN32)
