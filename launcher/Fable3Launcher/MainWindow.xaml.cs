@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,8 +23,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Version? version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-        FooterText.Text = $"v{version?.ToString(3)}   ·   {_layout.Root}";
+        var assembly = System.Reflection.Assembly.GetExecutingAssembly();
+        string? version = (System.Attribute.GetCustomAttribute(assembly,
+            typeof(System.Reflection.AssemblyInformationalVersionAttribute))
+            as System.Reflection.AssemblyInformationalVersionAttribute)?.InformationalVersion?.Split('+')[0]
+            ?? assembly.GetName().Version?.ToString(3);
+        FooterText.Text = $"v{version}   ·   {_layout.Root}";
         LoadSettingsIntoUi();
         Loaded += async (_, _) => await RefreshStatusAsync();
     }

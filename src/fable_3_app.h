@@ -23,6 +23,7 @@ class Fable3App : public rex::ReXApp {
   // exe) unless --gpu_plugin picks another one. Without a plugin the Vd* GPU
   // calls are ignored and the game waits forever for the GPU.
   void OnPreSetup(rex::RuntimeConfig& config) override {
+    Fable3RaiseTimerResolution();
     if (config.gpu_plugin.empty()) {
       config.gpu_plugin = "xenos";
     }

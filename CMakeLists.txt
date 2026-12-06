@@ -13,8 +13,11 @@ include(generated/rexglue.cmake)
 
 set(FABLE3_SOURCES
     src/main.cpp
+    src/frame_pacing.cpp
+    src/timer_resolution.cpp
     src/crash_handler.cpp
     src/lightmap_stream_sync.cpp
+    src/world_slot_guard.cpp
 )
 
 if(WIN32)

@@ -55,6 +55,25 @@ public static class Payload
         }
         using var zip = new ZipArchive(Open(SrcResource), ZipArchiveMode.Read);
         zip.ExtractToDirectory(srcDir, overwriteFiles: true);
+        // Zip entries keep the packager's local time with no time zone, so on a PC
+        // whose clock is behind they land in the future. CMake then regenerates
+        // build.ninja forever ("still dirty after 100 tries"). Stamp them now,
+        // which also makes the next build pick up every changed project file.
+        TouchFiles(srcDir, onlyFuture: false, skipDirs: new[] { "out", "generated" });
+    }
+
+    private static void TouchFiles(string dir, bool onlyFuture, string[]? skipDirs = null)
+    {
+        DateTime now = DateTime.UtcNow;
+        foreach (string sub in Directory.EnumerateDirectories(dir))
+        {
+            if (skipDirs != null && skipDirs.Contains(Path.GetFileName(sub), StringComparer.OrdinalIgnoreCase)) continue;
+            TouchFiles(sub, onlyFuture);
+        }
+        foreach (string file in Directory.EnumerateFiles(dir))
+        {
+            if (!onlyFuture || File.GetLastWriteTimeUtc(file) > now) File.SetLastWriteTimeUtc(file, now);
+        }
     }
 
     /// <summary>Unpacks the SDK unless this payload's SDK is already there.</summary>
@@ -65,6 +84,8 @@ public static class Payload
         if (Directory.Exists(sdkDir)) Directory.Delete(sdkDir, true);
         using var zip = new ZipArchive(Open(SdkResource), ZipArchiveMode.Read);
         zip.ExtractToDirectory(sdkDir);
+        // The SDK's CMake package is a CMake input too: no file may be in the future.
+        TouchFiles(sdkDir, onlyFuture: true);
         File.WriteAllText(stamp, Version);
     }
 }

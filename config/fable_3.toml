@@ -24,7 +24,7 @@ readback_memexport = true
 
 # --- Fork-only shortcuts: off (Xenia has none of these) -----------------------
 dxbc_clamp_relative_float_constants = false
-readback_memexport_fast = true
+readback_memexport_fast = false
 direct_host_resolve = false
 skip_depth_clear_transfers = false
 terrain_tess_cpu = false
@@ -42,9 +42,22 @@ occlusion_query_fake_upper_threshold = 5000
 # worker thread reuses their scratch buffer (fixes green/white lightmap blocks),
 # and the guest CPU may run at most one frame ahead of the GPU.
 lightmap_stream_sync = true
-gpu_max_frames_ahead = 1
+gpu_max_frames_ahead = 2
 
 # 2026-12-03: the game's GPU occlusion test (memexport VS A2B8940498EECECB)
 # wrongly hides visible scenery while the camera moves (same in Xenia).
+# v0.5.5a: root cause fixed (fable3_hzb_mip_offsets), so the real test is back on (0).
 # 2 = that test never hides anything. Costs some GPU time.
-fable3_cull_test = 2
+fable3_cull_test = 0
+
+# v0.5.5a: 60 FPS, real occlusion test (fixed depth pyramid), steadier frame pacing.
+fable3_60fps = true
+frame_limit = 60
+guest_vblank_pacing = false
+fable3_hzb_mip_offsets = true
+fable3_defer_occlusion_readback = true
+fable3_culling_sync_readback = true
+memexport_readback_shaders = "1E9AEA2D10993ADD,A2B8940498EECECB"
+depth_only_slope_bias_percent = 0
+rtv_clamp_7e3 = true
+depth_float24_convert_scope = 0

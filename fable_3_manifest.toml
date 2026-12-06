@@ -26,6 +26,15 @@ includes = ["fable3_switch_tables.toml"]
 longjmp_address = 0x82E31DA0
 setjmp_address = 0x83140BE0
 
+# The visibility consumer has selected the older buffer and polled the guest
+# fence. r7 points to its 15,000 flags. Synchronize before either CPU write
+# (0x82CD1498) or read (0x82CD1590). On failure, leave the visibility list alone.
+[[entrypoint.midasm_hook]]
+address = 0x82CD1484
+name = "fable3_hook_consume_occlusion_readback"
+registers = ["r7"]
+jump_address_on_true = 0x82CD164C
+
 # --- Manual function boundaries ---------------------------------------------
 # Each of these is reached only by a tail branch (`b`, never `bl`), so the
 # analyzer found no function containing the target and reported an
