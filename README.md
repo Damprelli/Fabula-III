@@ -165,6 +165,60 @@ a compilação copia o arquivo para junto do exe, e parâmetros de linha de
 comando têm prioridade sobre ele. O log é o `fable_3.log`, ao lado do exe. Os
 saves e o cache de shaders ficam em `Documentos\fable_3`.
 
+## 🎛️ Menu de vídeo, FPS e controles
+
+### Menu de vídeo (F2)
+
+Aperte **F2** durante o jogo. O menu ocupa a esquerda da tela e o jogo continua
+visível à direita, para você ver cada mudança. Aperte F2 de novo para fechar.
+Tudo é salvo sozinho no `fable_3.toml`.
+
+- **Tela cheia:** liga e desliga na hora.
+- **Mostrar FPS:** contador no canto superior direito, visível também em tela
+  cheia. Fica dourado a 57 FPS ou mais e muda de cor quando cai.
+- **Filtro de imagem:** muda na hora.
+  - *Suave:* bilinear, sem filtro.
+  - *Nítido:* AMD CAS, com controle de nitidez.
+  - *FSR 1:* AMD FSR 1, melhor para ampliar 720p para telas maiores.
+- **Resolução interna:** 720p (1x), 1440p (2x) ou 2160p (3x). Vale a partir do
+  próximo início do jogo.
+  - Para aplicar já, clique em **Reiniciar agora** e depois em **Confirmar
+    reinício**. O jogo fecha e abre de novo sozinho, na nova resolução.
+  - O progresso desde o último save é perdido. Salve antes.
+  - Numa tela 1080p, 1440p fica mais nítido (supersampling). Se o PC for fraco,
+    use 720p com FSR 1.
+
+### Teclado e mouse (launcher, aba Controls)
+
+O controle sempre funciona. Para jogar também com teclado e mouse, ao mesmo
+tempo:
+
+1. Abra o launcher e vá na aba **Controls**.
+2. Ligue **Keyboard and mouse**.
+3. Com **Mouse moves the camera** ligado, o mouse gira a câmera. O cursor fica
+   preso no jogo; abra o menu F2 para soltá-lo. Ajuste a velocidade em **Mouse
+   sensitivity**.
+4. Em **Key mapping**, clique na tecla de um botão do controle e aperte a nova
+   tecla ou botão do mouse. Clique direito limpa. Se a tecla já estava em outro
+   botão, ela sai de lá. **Defaults** volta ao padrão.
+5. Clique em **Play**. As mudanças valem ao abrir o jogo.
+
+| Ação no Fable III | Botão | Teclado e mouse (padrão) |
+| --- | --- | --- |
+| Andar | Analógico esquerdo | W A S D |
+| Câmera | Analógico direito | Mouse (ou setas) |
+| Interagir, rolar, confirmar | A | E / Espaço |
+| Magia, cancelar | B | Q / Backspace |
+| Ataque corpo a corpo | X | Clique esquerdo |
+| Ataque à distância | Y | Clique direito |
+| Gatilhos | LT / RT | R / Shift |
+| Bumpers | LB / RB | Z / C |
+| Clique dos analógicos | L3 / R3 | V / botão do meio |
+| Direcional | D-pad | 1 2 3 4 |
+| Back / Start (Santuário) | Back / Start | Tab / Esc ou Enter |
+
+F2, F3, F4, F7 e a crase ficam reservadas para os menus e não podem ser usadas.
+
 ## 🚀 Launcher e releases
 
 ```

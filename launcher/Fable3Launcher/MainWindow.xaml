@@ -68,6 +68,8 @@
                        GroupName="Nav" Checked="OnTab" WindowChrome.IsHitTestVisibleInChrome="True"/>
           <RadioButton x:Name="TabSettings" Content="Settings" Style="{StaticResource NavTab}"
                        GroupName="Nav" Checked="OnTab" WindowChrome.IsHitTestVisibleInChrome="True"/>
+          <RadioButton x:Name="TabControls" Content="Controls" Style="{StaticResource NavTab}"
+                       GroupName="Nav" Checked="OnTab" WindowChrome.IsHitTestVisibleInChrome="True"/>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
           <Button Style="{StaticResource ChromeButton}" Click="OnMinimize"
@@ -308,6 +310,100 @@
             </StackPanel>
           </Border>
         </StackPanel>
+
+        <!-- Controls -->
+        <Grid x:Name="PageControls" Visibility="Collapsed" MaxWidth="820" Margin="0,0,0,14">
+          <Grid.Resources>
+            <!-- Thin gold scroll bar for the key list -->
+            <Style TargetType="ScrollBar">
+              <Setter Property="Width" Value="6"/>
+              <Setter Property="MinWidth" Value="6"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ScrollBar">
+                    <Border CornerRadius="3" Background="#FF2B241B">
+                      <Track x:Name="PART_Track" IsDirectionReversed="True">
+                        <Track.Thumb>
+                          <Thumb>
+                            <Thumb.Template>
+                              <ControlTemplate TargetType="Thumb">
+                                <Border CornerRadius="3" Background="{StaticResource GoldDeep}"/>
+                              </ControlTemplate>
+                            </Thumb.Template>
+                          </Thumb>
+                        </Track.Thumb>
+                      </Track>
+                    </Border>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </Grid.Resources>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel>
+            <TextBlock Text="CONTROLS" Style="{StaticResource Eyebrow}" FontSize="14"/>
+            <TextBlock FontFamily="{StaticResource Serif}" FontSize="15" Foreground="{StaticResource Muted}"
+                       TextWrapping="Wrap" Margin="0,0,0,14">
+              A controller always works. Keyboard and mouse can be used as well, at the same time.
+              Applied the next time the game starts.
+            </TextBlock>
+          </StackPanel>
+          <Border Grid.Row="1" Style="{StaticResource Card}">
+            <StackPanel>
+              <CheckBox x:Name="OptKeyboard" Style="{StaticResource Switch}" Margin="0,2"
+                        Checked="OnControlsChanged" Unchecked="OnControlsChanged">
+                <StackPanel>
+                  <TextBlock Text="Keyboard and mouse" FontSize="14"/>
+                  <TextBlock Text="Play with the keys below. F2 (video menu) and F3/F4/F7 stay reserved."
+                             FontSize="12" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
+              </CheckBox>
+              <CheckBox x:Name="OptMouseCamera" Style="{StaticResource Switch}" Margin="0,12,0,2"
+                        Checked="OnControlsChanged" Unchecked="OnControlsChanged">
+                <StackPanel>
+                  <TextBlock Text="Mouse moves the camera" FontSize="14"/>
+                  <TextBlock Text="The cursor is captured while playing; open the video menu (F2) to free it."
+                             FontSize="12" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
+              </CheckBox>
+              <Grid Margin="0,14,0,0">
+                <TextBlock Text="Mouse sensitivity" FontSize="14" VerticalAlignment="Center"/>
+                <WrapPanel x:Name="SensPanel" HorizontalAlignment="Right">
+                  <RadioButton Content="0.5x" Tag="0.5" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged"/>
+                  <RadioButton Content="0.75x" Tag="0.75" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged"/>
+                  <RadioButton Content="1x" Tag="1" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged"/>
+                  <RadioButton Content="1.5x" Tag="1.5" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged"/>
+                  <RadioButton Content="2x" Tag="2" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged"/>
+                  <RadioButton Content="3x" Tag="3" Style="{StaticResource Chip}" GroupName="Sens" Checked="OnSensChanged" Margin="0"/>
+                </WrapPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+          <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0" x:Name="BindsCard">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+              <Grid>
+                <TextBlock Text="KEY MAPPING" Style="{StaticResource Eyebrow}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                  <TextBlock x:Name="BindHint" FontSize="12" Foreground="{StaticResource Muted}"
+                             VerticalAlignment="Center" Margin="0,0,12,0"
+                             Text="Click a key, then press the new key or mouse button. Right-click clears."/>
+                  <Button Content="Defaults" Style="{StaticResource GhostButton}" Padding="12,4" Click="OnBindDefaults"/>
+                </StackPanel>
+              </Grid>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
+                <UniformGrid x:Name="BindGrid" Columns="2"/>
+              </ScrollViewer>
+            </Grid>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- ===== Footer ===== -->

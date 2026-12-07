@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Globalization;
+using System.Windows.Input;
 using Microsoft.Win32;
 using Path = System.IO.Path;
 
@@ -57,6 +59,8 @@ public partial class MainWindow : Window
         PagePlay.Visibility = TabPlay.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageFiles.Visibility = TabFiles.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageSettings.Visibility = TabSettings.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageControls.Visibility = TabControls.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        EndCapture(save: false);
     }
 
     // ---------------------------------------------------------------- status
@@ -294,6 +298,13 @@ public partial class MainWindow : Window
         foreach (RadioButton chip in SavePanel.Children.OfType<RadioButton>())
             chip.IsChecked = (string)chip.Tag == _settings.SaveMode;
         SavePathText.Text = _settings.SaveRoot(_layout);
+        OptKeyboard.IsChecked = _settings.KeyboardMouse;
+        OptMouseCamera.IsChecked = _settings.MouseCamera;
+        foreach (RadioButton chip in SensPanel.Children.OfType<RadioButton>())
+            chip.IsChecked = Math.Abs(double.Parse((string)chip.Tag, CultureInfo.InvariantCulture) -
+                                      _settings.MouseSensitivity) < 0.001;
+        BuildBindRows();
+        UpdateControlsEnabled();
         _loadingSettings = false;
     }
 
@@ -383,6 +394,235 @@ public partial class MainWindow : Window
             MessageBox.Show(this, $"Could not create the shortcut:\n{ex.Message}", AppName,
                             MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    // -------------------------------------------------------------- controls
+    private readonly Dictionary<string, Button> _bindButtons = new();
+    private LauncherSettings.Bind? _capturing;
+
+    /// <summary>Keys the game itself uses (overlays), never bound to the controller.</summary>
+    private static readonly HashSet<string> ReservedKeys = new() { "F2", "F3", "F4", "F7", "Backtick" };
+
+    private void OnControlsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings || OptMouseCamera == null) return;
+        _settings.KeyboardMouse = OptKeyboard.IsChecked == true;
+        _settings.MouseCamera = OptMouseCamera.IsChecked == true;
+        UpdateControlsEnabled();
+        SaveSettings();
+    }
+
+    private void OnSensChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings) return;
+        _settings.MouseSensitivity = double.Parse((string)((RadioButton)sender).Tag, CultureInfo.InvariantCulture);
+        SaveSettings();
+    }
+
+    private void UpdateControlsEnabled()
+    {
+        bool on = _settings.KeyboardMouse;
+        OptMouseCamera.IsEnabled = on;
+        SensPanel.IsEnabled = on && _settings.MouseCamera;
+        BindsCard.IsEnabled = on;
+        BindsCard.Opacity = on ? 1.0 : 0.45;
+        if (!on) EndCapture(save: false);
+    }
+
+    private void BuildBindRows()
+    {
+        BindGrid.Children.Clear();
+        _bindButtons.Clear();
+        foreach (LauncherSettings.Bind bind in LauncherSettings.Binds)
+        {
+            var row = new Grid { Margin = new Thickness(0, 3, 18, 3) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            label.Children.Add(new TextBlock { Text = bind.Button, FontSize = 13 });
+            if (bind.Action.Length > 0)
+                label.Children.Add(new TextBlock { Text = bind.Action, FontSize = 11, Foreground = Brush("Muted") });
+            row.Children.Add(label);
+            var button = new Button
+            {
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(8, 5, 8, 5),
+                Tag = bind,
+                Focusable = false,
+            };
+            button.Click += OnBindClick;
+            button.MouseRightButtonUp += OnBindClear;
+            Grid.SetColumn(button, 1);
+            row.Children.Add(button);
+            BindGrid.Children.Add(row);
+            _bindButtons[bind.Key] = button;
+            ShowBind(bind);
+        }
+    }
+
+    private void ShowBind(LauncherSettings.Bind bind)
+    {
+        Button button = _bindButtons[bind.Key];
+        string value = _settings.BindValue(bind);
+        button.Content = value.Length == 0 ? "—" : value.Replace(",", "  /  ");
+        button.Foreground = Brush(_settings.KeyBinds.ContainsKey(bind.Key) ? "Parchment" : "Gold");
+    }
+
+    private void OnBindClick(object sender, RoutedEventArgs e)
+    {
+        var bind = (LauncherSettings.Bind)((Button)sender).Tag;
+        if (_capturing == bind)
+        {
+            // A click on the key being set binds the left mouse button.
+            SetBind(bind, "LMB");
+            return;
+        }
+        EndCapture(save: false);
+        _capturing = bind;
+        _bindButtons[bind.Key].Content = "Press a key…";
+        _bindButtons[bind.Key].Foreground = Brush("Parchment");
+        BindHint.Text = "Press a key or mouse button. Esc cancels.";
+    }
+
+    private void OnBindClear(object sender, MouseButtonEventArgs e)
+    {
+        var bind = (LauncherSettings.Bind)((Button)sender).Tag;
+        if (_capturing == bind)
+        {
+            SetBind(bind, "RMB");
+        }
+        else
+        {
+            EndCapture(save: false);
+            _settings.KeyBinds[bind.Key] = "";
+            ShowBind(bind);
+            SaveSettings();
+        }
+        e.Handled = true;
+    }
+
+    private void OnBindDefaults(object sender, RoutedEventArgs e)
+    {
+        EndCapture(save: false);
+        _settings.KeyBinds.Clear();
+        foreach (LauncherSettings.Bind bind in LauncherSettings.Binds) ShowBind(bind);
+        SaveSettings();
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (_capturing != null)
+        {
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            e.Handled = true;
+            if (key == Key.Escape)
+            {
+                EndCapture(save: false);
+                return;
+            }
+            string? name = KeyName(key);
+            if (name == null)
+            {
+                BindHint.Text = "That key can't be used. Try another one.";
+                return;
+            }
+            if (ReservedKeys.Contains(name))
+            {
+                BindHint.Text = $"{name} is used by the game's menus. Try another one.";
+                return;
+            }
+            SetBind(_capturing, name);
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
+    {
+        if (_capturing != null && e.ChangedButton == MouseButton.Middle)
+        {
+            SetBind(_capturing, "MMB");
+            e.Handled = true;
+            return;
+        }
+        base.OnPreviewMouseDown(e);
+    }
+
+    private void SetBind(LauncherSettings.Bind bind, string value)
+    {
+        // A key moved here is taken off the other inputs that had it.
+        foreach (LauncherSettings.Bind other in LauncherSettings.Binds)
+        {
+            if (other == bind) continue;
+            var keys = _settings.BindValue(other).Split(',', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (keys.RemoveAll(k => k.Trim() == value) > 0)
+            {
+                _settings.KeyBinds[other.Key] = string.Join(",", keys);
+                ShowBind(other);
+            }
+        }
+        if (value == bind.Default) _settings.KeyBinds.Remove(bind.Key);
+        else _settings.KeyBinds[bind.Key] = value;
+        _capturing = null;
+        ShowBind(bind);
+        BindHint.Text = "Click a key, then press the new key or mouse button. Right-click clears.";
+        SaveSettings();
+    }
+
+    private void EndCapture(bool save)
+    {
+        if (_capturing == null) return;
+        LauncherSettings.Bind bind = _capturing;
+        _capturing = null;
+        ShowBind(bind);
+        BindHint.Text = "Click a key, then press the new key or mouse button. Right-click clears.";
+    }
+
+    /// <summary>WPF key to the game's key name (rex::ui::ParseVirtualKey), or null if unsupported.</summary>
+    private static string? KeyName(Key key)
+    {
+        if (key >= Key.A && key <= Key.Z) return key.ToString();
+        if (key >= Key.D0 && key <= Key.D9) return ((char)('0' + (key - Key.D0))).ToString();
+        if (key >= Key.F1 && key <= Key.F24) return key.ToString();
+        if (key >= Key.NumPad0 && key <= Key.NumPad9) return "Numpad" + (key - Key.NumPad0);
+        return key switch
+        {
+            Key.OemTilde => "Backtick",
+            Key.OemMinus => "Minus",
+            Key.OemPlus => "Plus",
+            Key.OemComma => "Comma",
+            Key.OemPeriod => "Period",
+            Key.OemSemicolon => "Semicolon",
+            Key.OemQuestion => "Slash",
+            Key.OemPipe or Key.OemBackslash => "Backslash",
+            Key.OemOpenBrackets => "LBracket",
+            Key.OemCloseBrackets => "RBracket",
+            Key.OemQuotes => "Quote",
+            Key.Return => "Return",
+            Key.Space => "Space",
+            Key.Tab => "Tab",
+            Key.Back => "Backspace",
+            Key.Delete => "Delete",
+            Key.Insert => "Insert",
+            Key.Home => "Home",
+            Key.End => "End",
+            Key.PageUp => "PageUp",
+            Key.PageDown => "PageDown",
+            Key.Left => "Left",
+            Key.Right => "Right",
+            Key.Up => "Up",
+            Key.Down => "Down",
+            Key.LeftShift or Key.RightShift => "Shift",
+            Key.LeftCtrl or Key.RightCtrl => "Control",
+            Key.LeftAlt or Key.RightAlt => "Alt",
+            Key.Add => "NumpadPlus",
+            Key.Subtract => "NumpadMinus",
+            Key.Multiply => "NumpadStar",
+            Key.Divide => "NumpadSlash",
+            Key.CapsLock => "CapsLock",
+            Key.Pause => "Pause",
+            _ => null,
+        };
     }
 
     private void SaveSettings()
