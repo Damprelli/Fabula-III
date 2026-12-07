@@ -18,6 +18,9 @@ public sealed class LauncherSettings
     public string SaveMode { get; set; } = "documents";
     public string? CustomSavePath { get; set; }
 
+    /// <summary>Brazilian Portuguese text in the Russian language slot (Translation.cs).</summary>
+    public bool PtBrTranslation { get; set; }
+
     // ------------------------------------------------------------- controls
     /// <summary>mnk_mode: the keyboard and mouse act as a controller (merged with a real one).</summary>
     public bool KeyboardMouse { get; set; }

@@ -9,8 +9,8 @@
     <RootNamespace>Fable3Launcher</RootNamespace>
     <AssemblyTitle>Fable III Recompiled Launcher</AssemblyTitle>
     <Product>Fable III Recompiled</Product>
-    <Version>0.6.0</Version>
-    <InformationalVersion>0.6.0</InformationalVersion>
+    <Version>0.6.1</Version>
+    <InformationalVersion>0.6.1</InformationalVersion>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
@@ -18,5 +18,7 @@
   <ItemGroup>
     <EmbeddedResource Include="payload\src.zip" LogicalName="payload/src.zip" Condition="Exists('payload\src.zip')" />
     <EmbeddedResource Include="payload\sdk.zip" LogicalName="payload/sdk.zip" Condition="Exists('payload\sdk.zip')" />
+    <!-- pt-BR translation strings only (no game text), see Translation.cs. -->
+    <EmbeddedResource Include="payload\ptbr.json.gz" LogicalName="payload/ptbr.json.gz" Condition="Exists('payload\ptbr.json.gz')" />
   </ItemGroup>
 </Project>

@@ -39,6 +39,7 @@ public static class HeadlessSetup
 
         string? iso = args.FirstOrDefault(a => a.StartsWith("--game=", StringComparison.Ordinal))?[7..];
         bool acceptLicense = args.Contains("--accept-build-tools-license");
+        bool ptbr = args.Contains("--ptbr");
         var cancel = CancellationToken.None;
 
         // 1. Game files
@@ -101,6 +102,16 @@ public static class HeadlessSetup
             }
         }
         Say($"Build tools ready (MSVC {tools.MsvcVersion}).");
+
+        // The pt-BR translation option (also kept on for later updates and Play).
+        if (ptbr)
+        {
+            var settings = LauncherSettings.Load();
+            settings.PtBrTranslation = true;
+            settings.Save();
+            try { Translation.Apply(layout, true, Say); }
+            catch (Exception ex) { Say("Installing the translation failed: " + ex.Message); }
+        }
 
         // 3. Recompile
         if (layout.IsGameBuilt)

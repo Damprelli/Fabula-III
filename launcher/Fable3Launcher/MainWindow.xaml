@@ -277,6 +277,19 @@
           </Border>
           <Border Style="{StaticResource Card}" Margin="0,16,0,0">
             <StackPanel>
+              <TextBlock Text="LANGUAGE" Style="{StaticResource Eyebrow}"/>
+              <CheckBox x:Name="OptPtBr" Style="{StaticResource Switch}" Margin="0,4"
+                        Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                <StackPanel>
+                  <TextBlock Text="Brazilian Portuguese translation (Português do Brasil)" FontSize="14"/>
+                  <TextBlock Text="Replaces the Russian text: choose Russian in the game's options to play in Portuguese."
+                             FontSize="12" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
+              </CheckBox>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,16,0,0">
+            <StackPanel>
               <TextBlock Text="TEXTURE FILTERING" Style="{StaticResource Eyebrow}"/>
               <WrapPanel x:Name="AnisoPanel">
                 <RadioButton Content="Game default" Tag="-1" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>

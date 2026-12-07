@@ -79,6 +79,9 @@ Ele instala e atualiza o projeto e pede a sua ISO uma única vez, conferindo se 
 o Fable III certo. Depois roda a preparação sozinho: extrai o disco, instala as
 ferramentas de compilação e recompila o jogo. Na tela de preparação, marque a
 opção do **Visual Studio Build Tools** para aceitar a licença da Microsoft.
+Marque também a **tradução pt-BR**, se quiser. As opções do jogo (resolução,
+tela cheia, VSync, filtro, FPS, teclado e mouse, tradução) também aparecem na
+página do jogo no RecompLauncher.
 Depois disso, o jogo abre direto pelo botão Play. Os saves entram nos backups
 do launcher. Tudo isso vem do arquivo `recomplauncher.json`, que vai em cada
 release.
@@ -218,6 +221,26 @@ tempo:
 | Back / Start (Santuário) | Back / Start | Tab / Esc ou Enter |
 
 F2, F3, F4, F7 e a crase ficam reservadas para os menus e não podem ser usadas.
+
+## 🇧🇷 Tradução em português do Brasil
+
+O jogo pode ser jogado com o texto em português do Brasil. A tradução ocupa o
+lugar do idioma **russo**: com ela ligada, escolha **Russo** nas opções do jogo.
+
+- **Launcher próprio:** aba **Settings**, card **Language**, ligue
+  **Brazilian Portuguese translation**.
+- **RecompLauncher, primeira instalação:** marque **Install the Brazilian
+  Portuguese translation** na tela de preparação.
+- **RecompLauncher, quem só está atualizando:** na página do jogo, em
+  **Language**, escolha **On (Português do Brasil)**. Vale a partir do próximo Play.
+
+O release traz só os textos traduzidos. O arquivo de texto do jogo é montado no
+seu PC a partir do seu próprio disco. O original fica guardado em
+`recomp	ranslation`, e ao desligar a opção ele volta.
+
+**Já começou um jogo?** Inicie um **novo jogo**. Na seleção de gênero, vá em
+**Opções** e troque o idioma para **Russo**. Depois de iniciar, carregue o seu
+save principal e continue jogando em português.
 
 ## 🚀 Launcher e releases
 

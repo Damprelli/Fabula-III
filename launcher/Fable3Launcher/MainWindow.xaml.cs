@@ -292,6 +292,8 @@ public partial class MainWindow : Window
         OptFullscreen.IsChecked = _settings.Fullscreen;
         OptExclusive.IsChecked = _settings.ExclusiveFullscreen;
         OptVSync.IsChecked = _settings.VSync;
+        OptPtBr.IsChecked = _settings.PtBrTranslation;
+        OptPtBr.IsEnabled = Translation.IsAvailable;
         OptExclusive.IsEnabled = _settings.Fullscreen;
         foreach (RadioButton chip in AnisoPanel.Children.OfType<RadioButton>())
             chip.IsChecked = int.Parse((string)chip.Tag) == _settings.Anisotropic;
@@ -310,7 +312,8 @@ public partial class MainWindow : Window
 
     private void OnSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_loadingSettings || OptExclusive == null || OptVSync == null) return;
+        if (_loadingSettings || OptExclusive == null || OptVSync == null || OptPtBr == null) return;
+        _settings.PtBrTranslation = OptPtBr.IsChecked == true;
         _settings.Fullscreen = OptFullscreen.IsChecked == true;
         _settings.ExclusiveFullscreen = OptExclusive.IsChecked == true;
         _settings.VSync = OptVSync.IsChecked == true;

@@ -46,6 +46,14 @@
         "args": [
           "--accept-build-tools-license"
         ]
+      },
+      {
+        "id": "ptbr_translation",
+        "label": "Install the Brazilian Portuguese translation (Português do Brasil)",
+        "note": "Replaces the Russian text. In the game, choose Russian in Options to play in Portuguese.",
+        "args": [
+          "--ptbr"
+        ]
       }
     ]
   },
@@ -57,6 +65,195 @@
       "--play"
     ]
   },
+  "settings": [
+    {
+      "id": "language",
+      "label": "Brazilian Portuguese translation",
+      "help": "Puts the pt-BR text in place of the Russian one. In the game, choose Russian in Options. For a game already started: start a new game, open Options at the gender selection, switch to Russian, then load your save.",
+      "group": "Language",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "On (Português do Brasil)",
+          "args": [
+            "--ptbr=on"
+          ]
+        },
+        {
+          "label": "Off (original Russian)",
+          "args": [
+            "--ptbr=off"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "help": "Resolution the game renders at. Higher is sharper and heavier. Also in the game's F2 menu.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "720p (native)",
+          "args": [
+            "--resolution_scale=1"
+          ]
+        },
+        {
+          "label": "1440p",
+          "args": [
+            "--resolution_scale=2"
+          ]
+        },
+        {
+          "label": "2160p (4K)",
+          "args": [
+            "--resolution_scale=3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fullscreen",
+      "label": "Display mode",
+      "help": "Also changeable in game with F2 or Alt+Enter.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "Fullscreen",
+          "args": [
+            "--fullscreen=true"
+          ]
+        },
+        {
+          "label": "Window",
+          "args": [
+            "--fullscreen=false"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "help": "Syncs frames to the monitor to avoid tearing.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--vsync=true"
+          ]
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--vsync=false"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "filter",
+      "label": "Image filter",
+      "help": "How the picture is fitted to the screen. Also in the F2 menu.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "Smooth (bilinear)",
+          "args": [
+            "--present_effect=bilinear"
+          ]
+        },
+        {
+          "label": "Sharp (AMD CAS)",
+          "args": [
+            "--present_effect=cas"
+          ]
+        },
+        {
+          "label": "AMD FSR 1",
+          "args": [
+            "--present_effect=fsr"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fps",
+      "label": "FPS counter",
+      "help": "Shows the frame rate in a corner of the screen. Also in the F2 menu.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "Shown",
+          "args": [
+            "--show_fps_overlay=true"
+          ]
+        },
+        {
+          "label": "Hidden",
+          "args": [
+            "--show_fps_overlay=false"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "input",
+      "label": "Keyboard and mouse",
+      "help": "Play with keyboard and mouse as well as a controller. Remap keys in the Fable III launcher's Controls tab.",
+      "group": "Controls",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "On",
+          "args": [
+            "--mnk_mode=true"
+          ]
+        },
+        {
+          "label": "Off (controller only)",
+          "args": [
+            "--mnk_mode=false"
+          ]
+        }
+      ]
+    }
+  ],
   "saves": [
     "{home}/Documents/fable_3",
     "{install}/saves"

@@ -37,6 +37,9 @@ $srcFiles += Get-Relative $repo (Get-ChildItem (Join-Path $repo "src") -File -Re
 $srcFiles += Get-Relative $repo (Get-ChildItem (Join-Path $repo "config") -File -Recurse)
 New-Zip (Join-Path $out "src.zip") $repo $srcFiles
 
+# pt-BR translation strings (translation\pt-br.json.gz: translated text keyed by string id)
+Copy-Item (Join-Path $repo "translation\pt-br.json.gz") (Join-Path $out "ptbr.json.gz") -Force
+
 # SDK
 $sdkFiles = Get-Relative $Sdk (Get-ChildItem $Sdk -File -Recurse | Where-Object { $_.Extension -ne ".pdb" -and $_.Name -ne "payload.stamp" })
 New-Zip (Join-Path $out "sdk.zip") $Sdk $sdkFiles

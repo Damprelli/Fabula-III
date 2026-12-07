@@ -8,16 +8,41 @@ namespace Fable3Launcher;
 /// <summary>Starts the recompiled game with the launcher settings, and makes the desktop shortcut.</summary>
 public static class GameRunner
 {
-    public static Process Start(GameLayout layout, LauncherSettings settings)
+    public static Process Start(GameLayout layout, LauncherSettings settings, IReadOnlyList<string>? extra = null)
     {
+        extra ??= Array.Empty<string>();
+        // --ptbr=on|off (RecompLauncher setting) turns the translation on or off for good.
+        string? ptbr = extra.FirstOrDefault(a => a.StartsWith("--ptbr=", StringComparison.Ordinal))?[7..];
+        if (ptbr is "on" or "off")
+        {
+            settings.PtBrTranslation = ptbr == "on";
+            try { settings.Save(); } catch (IOException) { }
+        }
+        try
+        {
+            Translation.Apply(layout, settings.PtBrTranslation);
+        }
+        catch (Exception)
+        {
+            // The game still starts, in the language the text file has now.
+        }
+
         var start = new ProcessStartInfo(layout.ExePath)
         {
             WorkingDirectory = layout.BuildDir,
             UseShellExecute = false,
         };
-        start.ArgumentList.Add($"--game_data_root={layout.GameDir}");
-        foreach (string argument in settings.ToArguments(layout)) start.ArgumentList.Add(argument);
-        start.ArgumentList.Add("--log_file=fable_3.log");
+        // RecompLauncher's settings replace the launcher's own value of the same
+        // option: the game rejects an option given twice.
+        var passed = extra.Where(a => a.StartsWith("--", StringComparison.Ordinal) &&
+                                      !a.StartsWith("--ptbr=", StringComparison.Ordinal)).ToList();
+        var names = passed.Select(OptionName).ToHashSet(StringComparer.Ordinal);
+        var arguments = new List<string> { $"--game_data_root={layout.GameDir}" };
+        arguments.AddRange(settings.ToArguments(layout));
+        arguments.Add("--log_file=fable_3.log");
+        foreach (string argument in arguments.Where(a => !names.Contains(OptionName(a))))
+            start.ArgumentList.Add(argument);
+        foreach (string argument in passed) start.ArgumentList.Add(argument);
         return Process.Start(start) ?? throw new InvalidOperationException("fable_3.exe did not start.");
     }
 
@@ -26,11 +51,17 @@ public static class GameRunner
     /// player's launcher settings and returns its exit code, so play time and
     /// crashes are tracked on the game itself.
     /// </summary>
-    public static int Play()
+    private static string OptionName(string argument)
+    {
+        int equals = argument.IndexOf('=');
+        return equals < 0 ? argument : argument[..equals];
+    }
+
+    public static int Play(string[] extra)
     {
         var layout = new GameLayout();
         if (!layout.IsGameBuilt) return 8;
-        using Process game = Start(layout, LauncherSettings.Load());
+        using Process game = Start(layout, LauncherSettings.Load(), extra);
         game.WaitForExit();
         return game.ExitCode;
     }
