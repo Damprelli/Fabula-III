@@ -9,8 +9,8 @@
     <RootNamespace>Fable3Launcher</RootNamespace>
     <AssemblyTitle>Fable III Recompiled Launcher</AssemblyTitle>
     <Product>Fable III Recompiled</Product>
-    <Version>0.6.1</Version>
-    <InformationalVersion>0.6.1</InformationalVersion>
+    <Version>0.6.3</Version>
+    <InformationalVersion>0.6.3</InformationalVersion>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

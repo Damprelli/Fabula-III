@@ -47,6 +47,7 @@ public static class Translation
         {
             // The stamp also holds the translation's hash, so a launcher with an
             // updated translation rebuilds the file.
+            ApplyFonts(layout, true);
             if (installed) return;
             Directory.CreateDirectory(Dir(layout));
             string backup = BackupPath(layout);
@@ -59,9 +60,44 @@ public static class Translation
         }
         else if (installed)
         {
+            ApplyFonts(layout, false);
             File.Copy(BackupPath(layout), book, overwrite: true);
             File.Delete(StampPath(layout));
             say?.Invoke("Brazilian Portuguese translation removed (original Russian text restored).");
+        }
+    }
+
+    private static readonly string[] FontFiles = { "gui_large.bft", "gui_normal.bft", "gui_small.bft" };
+
+    /// <summary>
+    /// The Russian fonts lack some Portuguese accented letters (e.g. the ê of "você"
+    /// is dropped), so while the translation is on the ru-ru fonts are the en-uk ones,
+    /// which have the full Latin set. The Russian originals are kept and restored.
+    /// </summary>
+    private static void ApplyFonts(GameLayout layout, bool enabled)
+    {
+        string langDir = Path.Combine(layout.GameDir, "data", "language");
+        string ru = Path.Combine(langDir, "ru-ru", "fonts");
+        string en = Path.Combine(langDir, "en-uk", "fonts");
+        string backupDir = Path.Combine(Dir(layout), "ru-ru_fonts.original");
+        if (!Directory.Exists(ru)) return;
+        foreach (string name in FontFiles)
+        {
+            string target = Path.Combine(ru, name);
+            string backup = Path.Combine(backupDir, name);
+            if (enabled)
+            {
+                string source = Path.Combine(en, name);
+                if (!File.Exists(source) || !File.Exists(target)) continue;
+                if (File.ReadAllBytes(source).AsSpan().SequenceEqual(File.ReadAllBytes(target))) continue;
+                Directory.CreateDirectory(backupDir);
+                if (!File.Exists(backup)) File.Copy(target, backup);
+                File.Copy(source, target, overwrite: true);
+            }
+            else if (File.Exists(backup))
+            {
+                File.Copy(backup, target, overwrite: true);
+            }
         }
     }
 

@@ -1,3 +1,197 @@
+diff --git a/include/rex/audio/sdl/sdl_audio_driver.h b/include/rex/audio/sdl/sdl_audio_driver.h
+index 82214e2..fe5553a 100644
+--- a/include/rex/audio/sdl/sdl_audio_driver.h
++++ b/include/rex/audio/sdl/sdl_audio_driver.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <mutex>
+ #include <memory>
+ #include <queue>
+@@ -53,6 +54,14 @@ class SDLAudioDriver : public AudioDriver {
+   std::queue<float*> frames_queued_ = {};
+   std::stack<float*> frames_unused_ = {};
+   std::mutex frames_mutex_ = {};
++  // One-second output diagnostics. Updated only by SDLCallback.
++  std::chrono::steady_clock::time_point audio_diag_window_start_ =
++      std::chrono::steady_clock::now();
++  uint64_t audio_diag_silence_chunks_ = 0;
++  uint64_t audio_diag_output_samples_ = 0;
++  double audio_diag_sum_squares_ = 0.0;
++  float audio_diag_peak_ = 0.0f;
++  size_t audio_diag_max_queue_depth_ = 0;
+ };
+ 
+ }  // namespace rex::audio::sdl
+diff --git a/include/rex/audio/xma/context.h b/include/rex/audio/xma/context.h
+index 8426798..bc8b45b 100644
+--- a/include/rex/audio/xma/context.h
++++ b/include/rex/audio/xma/context.h
+@@ -146,6 +146,10 @@ struct XMA_CONTEXT_DATA {
+     return GetInputBufferPacketCount(current_buffer);
+   }
+ 
++  bool IsStreamingContext() const {
++    return (input_buffer_0_packet_count | input_buffer_1_packet_count) == 1;
++  }
++
+   bool IsConsumeOnlyContext() const {
+     return (input_buffer_0_packet_count | input_buffer_1_packet_count) == 0;
+   }
+@@ -170,36 +174,38 @@ struct kPacketInfo {
+   }
+ };
+ 
++struct kPacketHandle {
++  uint32_t buffer_index_ = 0;
++  uint32_t packet_index_ = 0;
++  bool is_valid_ = false;
++};
++
+ static constexpr int kIdToSampleRate[4] = {24000, 32000, 44100, 48000};
+ 
++// Port of Xenia Canary's XmaContextNew (xenia-canary 47c5fe5, 2026-12-04).
+ class XmaContext {
+  public:
+-  static const uint32_t kBytesPerPacket = 2048;
+-  static const uint32_t kBitsPerPacket = kBytesPerPacket * 8;
+-  static const uint32_t kBitsPerPacketHeader = 32;
+-  static const uint32_t kBitsPerFrameHeader = 15;
+-  static const uint32_t kBytesPerPacketHeader = 4;
+-  static const uint32_t kBytesPerPacketData = kBytesPerPacket - kBytesPerPacketHeader;
+-
+-  static const uint32_t kBytesPerSample = 2;
+-  static const uint32_t kSamplesPerFrame = 512;
+-  static const uint32_t kSamplesPerSubframe = 128;
+-  static const uint32_t kBytesPerFrameChannel = kSamplesPerFrame * kBytesPerSample;
+-  static const uint32_t kBytesPerSubframeChannel = kSamplesPerSubframe * kBytesPerSample;
+-
+-  static const uint32_t kOutputBytesPerBlock = 256;
+-  static const uint32_t kOutputMaxSizeBytes = 31 * kOutputBytesPerBlock;
+-  static const uint32_t kMaxFrameSizeinBits = 0x4000 - kBitsPerPacketHeader;
+-
+-  // The bitstream declares a start padding that the hardware discards. FFmpeg's
+-  // xmaframes decoder parses that field and drops it on the floor
+-  // (wmaprodec.c decode_frame, "start skip"), emitting the padding as ordinary
+-  // output, so its sample numbering runs this far ahead of the numbering the
+-  // guest's loop offsets use. Measured at 192 on every wave checked. Left
+-  // uncorrected it costs each loop wrap its final 192 samples.
+-  static const uint32_t kDecoderStartPadding = 192;
+-  static_assert(kDecoderStartPadding < kSamplesPerFrame,
+-                "start padding must fit inside one decoded frame");
++  static constexpr uint32_t kBytesPerPacket = 2048;
++  static constexpr uint32_t kBytesPerPacketHeader = 4;
++  static constexpr uint32_t kBytesPerPacketData = kBytesPerPacket - kBytesPerPacketHeader;
++
++  static constexpr uint32_t kBitsPerPacket = kBytesPerPacket * 8;
++  static constexpr uint32_t kBitsPerHeader = 32;
++  static constexpr uint32_t kBitsPerPacketHeader = 32;
++  static constexpr uint32_t kBitsPerFrameHeader = 15;
++
++  static constexpr uint32_t kBytesPerSample = 2;
++  static constexpr uint32_t kSamplesPerFrame = 512;
++  static constexpr uint32_t kSamplesPerSubframe = 128;
++  static constexpr uint32_t kBytesPerFrameChannel = kSamplesPerFrame * kBytesPerSample;
++  static constexpr uint32_t kBytesPerSubframeChannel = kSamplesPerSubframe * kBytesPerSample;
++
++  static constexpr uint32_t kOutputBytesPerBlock = 256;
++  static constexpr uint32_t kOutputMaxSizeBytes = 31 * kOutputBytesPerBlock;
++
++  static constexpr uint32_t kLastFrameMarker = 0x7FFF;
++  static constexpr uint32_t kMaxFrameLength = 0x7FFF;
++  static constexpr uint32_t kMaxFrameSizeinBits = 0x4000 - kBitsPerPacketHeader;
+ 
+   explicit XmaContext();
+   ~XmaContext();
+@@ -237,28 +243,33 @@ class XmaContext {
+   }
+ 
+  private:
++  void ClearLocked(XMA_CONTEXT_DATA* data);
+   static void SwapInputBuffer(XMA_CONTEXT_DATA* data);
+   static int GetSampleRate(int id);
+   static int16_t GetPacketNumber(size_t size, size_t bit_offset);
+-  static uint32_t GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data);
+ 
+-  kPacketInfo GetPacketInfo(uint8_t* packet, uint32_t frame_offset);
+-  uint32_t GetAmountOfBitsToRead(uint32_t remaining_stream_bits, uint32_t frame_size);
++  const kPacketInfo GetPacketInfo(uint8_t* packet, uint32_t frame_offset);
++  const uint32_t GetAmountOfBitsToRead(const uint32_t remaining_stream_bits,
++                                       const uint32_t frame_size);
++  kPacketHandle GetPacketHandle(XMA_CONTEXT_DATA* data, uint32_t buffer_index,
++                                uint32_t packet_index, uint32_t current_input_packet_count);
+   const uint8_t* GetNextPacket(XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
+                                uint32_t current_input_packet_count);
+-  uint32_t GetNextPacketReadOffset(uint8_t* buffer, uint32_t next_packet_index,
+-                                   uint32_t current_input_packet_count);
++  const uint32_t GetNextPacketReadOffset(uint8_t* buffer, uint32_t next_packet_index,
++                                         uint32_t current_input_packet_count);
++  const uint32_t GetNextPacketReadOffset(XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
++                                         uint32_t current_input_packet_count);
+   uint8_t* GetCurrentInputBuffer(XMA_CONTEXT_DATA* data);
++  static uint32_t GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data);
+ 
+   void Decode(XMA_CONTEXT_DATA* data);
+-  void Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
+-  void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+-  void ClearLocked(XMA_CONTEXT_DATA* data);
+-  void ResetDecoderState();
++  void Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* const data);
+ 
+-  memory::RingBuffer PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data);
++  static bool HasLoopEnd(const XMA_CONTEXT_DATA* data);
++  void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+   int PrepareDecoder(int sample_rate, bool is_two_channel);
+-  void PreparePacket(uint32_t frame_size, uint32_t frame_padding);
++  void PreparePacket(const uint32_t frame_size, const uint32_t frame_padding);
++  memory::RingBuffer PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data);
+   bool DecodePacket(AVCodecContext* av_context, const AVPacket* av_packet, AVFrame* av_frame);
+ 
+   void StoreContextMerged(const XMA_CONTEXT_DATA& data, const XMA_CONTEXT_DATA& initial_data,
+@@ -281,31 +292,25 @@ class XmaContext {
+   AVCodecContext* av_context_ = nullptr;
+   AVFrame* av_frame_ = nullptr;
+ 
+-  // Packet data buffer (two packets worth for split frame handling)
+   std::array<uint8_t, kBytesPerPacketData * 2> input_buffer_;
+-  // First byte contains bit offset information
++  // first byte contains bit offset information
+   std::array<uint8_t, 1 + 4096> xma_frame_;
+-  // Conversion buffer for up to 2-channel frame
+   std::array<uint8_t, kBytesPerFrameChannel * 2> raw_frame_;
+-  // Freshly decoded block, before start-padding realignment
+-  std::array<uint8_t, kBytesPerFrameChannel * 2> decoded_frame_;
+-  // Tail of the previous decoded block, awaiting the next block's padding head
+-  std::array<uint8_t, kBytesPerFrameChannel * 2> carry_frame_;
+ 
+-  // Output buffer tracking
+   int32_t remaining_subframe_blocks_in_output_buffer_ = 0;
+   uint8_t current_frame_remaining_subframes_ = 0;
+ 
+-  // Loop subframe precision state
++  // Maximum subframe blocks to output from the current frame (loop end
++  // truncation). 0 means no limit.
+   uint8_t loop_frame_output_limit_ = 0;
++  // When true, the next decoded frame skips leading subframes per
++  // loop_subframe_skip (loop start adjustment).
+   bool loop_start_skip_pending_ = false;
+-
+-  // Start-padding realignment state. Attributes belong to the frame whose
+-  // samples are still being assembled, so they land one decode after the frame
+-  // they describe.
+-  bool carry_valid_ = false;
+-  uint8_t pending_output_limit_ = 0;
+-  uint8_t pending_start_skip_ = 0;
++  // Read offset this decoder last stored, to tell when the game set a decode
++  // position (XMAPlaybackSetDecodePosition).
++  uint32_t last_stored_read_offset_ = UINT32_MAX;
++  // Set by Clear to recreate the decoder on the next frame.
++  bool reset_decoder_ = false;
+ };
+ 
+ }  // namespace rex::audio
 diff --git a/include/rex/graphics/command_processor.h b/include/rex/graphics/command_processor.h
 index 33a72e9..8c54feb 100644
 --- a/include/rex/graphics/command_processor.h
@@ -952,7 +1146,7 @@ index 4cf3854..2f0d2a8 100644
    // Opcode for the vector part of the instruction.
    ucode::AluVectorOpcode vector_opcode = ucode::AluVectorOpcode::kAdd;
 diff --git a/include/rex/graphics/pipeline/texture/cache.h b/include/rex/graphics/pipeline/texture/cache.h
-index d26cd4f..6ebefc6 100644
+index d26cd4f..6ffd2fa 100644
 --- a/include/rex/graphics/pipeline/texture/cache.h
 +++ b/include/rex/graphics/pipeline/texture/cache.h
 @@ -81,6 +81,11 @@ class TextureCache {
@@ -967,7 +1161,19 @@ index d26cd4f..6ebefc6 100644
    // Ensures the memory backing the range in the scaled resolve address space is
    // allocated and returns whether it is.
    virtual bool EnsureScaledResolveMemoryCommitted(uint32_t /*start_unscaled*/,
-@@ -121,6 +126,10 @@ class TextureCache {
+@@ -113,6 +118,11 @@ class TextureCache {
+ 
+   // "ActiveTexture" means as of the latest RequestTextures call.
+ 
++  // Fork: whether the latest RequestTextures call produced a host texture for the index.
++  bool IsActiveTextureBound(uint32_t fetch_constant_index) const {
++    const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
++    return binding && binding->texture;
++  }
+   uint32_t GetActiveTextureHostSwizzle(uint32_t fetch_constant_index) const {
+     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+     return binding ? binding->host_swizzle : xenos::XE_GPU_TEXTURE_SWIZZLE_0000;
+@@ -121,6 +131,10 @@ class TextureCache {
      const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
      return binding ? binding->swizzled_signs : kSwizzledSignsUnsigned;
    }
@@ -978,7 +1184,7 @@ index d26cd4f..6ebefc6 100644
    bool IsActiveTextureResolutionScaled(uint32_t fetch_constant_index) const {
      const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
      if (!binding) {
-@@ -182,6 +191,15 @@ class TextureCache {
+@@ -182,6 +196,15 @@ class TextureCache {
      uint32_t GetHeight() const { return height_minus_1 + 1; }
      uint32_t GetDepthOrArraySize() const { return depth_or_array_size_minus_1 + 1; }
  
@@ -994,7 +1200,7 @@ index d26cd4f..6ebefc6 100644
      texture_util::TextureGuestLayout GetGuestLayout() const {
        return texture_util::GetGuestTextureLayout(dimension, pitch, GetWidth(), GetHeight(),
                                                   GetDepthOrArraySize(), tiled, format, packed_mips,
-@@ -452,6 +470,8 @@ class TextureCache {
+@@ -452,6 +475,8 @@ class TextureCache {
  
    struct TextureBinding {
      TextureKey key;
@@ -1003,7 +1209,7 @@ index d26cd4f..6ebefc6 100644
      // Destination swizzle merged with guest to host format swizzle.
      uint32_t host_swizzle;
      // Packed TextureSign values, 2 bit per each component, with guest-side
-@@ -520,6 +540,10 @@ class TextureCache {
+@@ -520,6 +545,10 @@ class TextureCache {
      assert_true(load_shader_index < kLoadShaderCount);
      return load_shader_info_[load_shader_index];
    }
@@ -1496,6 +1702,1452 @@ index d8981dd..b5b0e47 100644
  
    void AddUIDrawerFromUIThread(UIDrawer* drawer, size_t z_order);
    void RemoveUIDrawerFromUIThread(UIDrawer* drawer);
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 77d084d..228c685 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <cstring>
+ 
+ #include <rex/assert.h>
+@@ -208,10 +209,14 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+   const StereoFold fold = GetStereoFold();
+   const SurroundMix mix = GetSurroundMix();
+   const float gain = GetOutputGain();
++  uint64_t callback_samples = 0;
++  double callback_sum_squares = 0.0;
++  float callback_peak = 0.0f;
+   while (additional_amount > 0) {
+     static uint32_t sdl_callback_count = 0;
+     std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+     if (driver->frames_queued_.empty()) {
++      driver->audio_diag_silence_chunks_++;
+       if (sdl_callback_count < 10) {
+         REXAPU_DEBUG("SDLCallback: no frames queued (silence)");
+         sdl_callback_count++;
+@@ -253,8 +258,51 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+       assert_true(ret);
+       additional_amount -= len;
+     }
++    for (int i = 0; i < sample_count; ++i) {
++      const float sample = data[i];
++      callback_sum_squares += static_cast<double>(sample) * sample;
++      callback_peak = std::max(callback_peak, std::abs(sample));
++    }
++    callback_samples += static_cast<uint64_t>(sample_count);
+   }
+   SDL_stack_free(data);
++
++  driver->audio_diag_output_samples_ += callback_samples;
++  driver->audio_diag_sum_squares_ += callback_sum_squares;
++  driver->audio_diag_peak_ = std::max(driver->audio_diag_peak_, callback_peak);
++  size_t queue_depth;
++  {
++    std::unique_lock<std::mutex> guard(driver->frames_mutex_);
++    queue_depth = driver->frames_queued_.size();
++  }
++  driver->audio_diag_max_queue_depth_ =
++      std::max(driver->audio_diag_max_queue_depth_, queue_depth);
++
++  const auto now = std::chrono::steady_clock::now();
++  const auto window_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                             now - driver->audio_diag_window_start_)
++                             .count();
++  if (window_ms >= 1000) {
++    const double rms = driver->audio_diag_output_samples_
++                           ? std::sqrt(driver->audio_diag_sum_squares_ /
++                                       driver->audio_diag_output_samples_)
++                           : 0.0;
++    const auto to_dbfs = [](double value) {
++      return value > 1.0e-9 ? 20.0 * std::log10(value) : -180.0;
++    };
++    REXAPU_INFO(
++        "AudioDiag: {} ms rms {:.1f} dBFS peak {:.1f} dBFS gain {:.3f} "
++        "silence_chunks {} queue_depth {} max_queue {} samples {}",
++        window_ms, to_dbfs(rms), to_dbfs(driver->audio_diag_peak_), gain,
++        driver->audio_diag_silence_chunks_, queue_depth,
++        driver->audio_diag_max_queue_depth_, driver->audio_diag_output_samples_);
++    driver->audio_diag_window_start_ = now;
++    driver->audio_diag_silence_chunks_ = 0;
++    driver->audio_diag_output_samples_ = 0;
++    driver->audio_diag_sum_squares_ = 0.0;
++    driver->audio_diag_peak_ = 0.0f;
++    driver->audio_diag_max_queue_depth_ = queue_depth;
++  }
+ }
+ 
+ }  // namespace rex::audio::sdl
+diff --git a/src/audio/xma_context.cpp b/src/audio/xma_context.cpp
+index 11b83be..8ce4762 100644
+--- a/src/audio/xma_context.cpp
++++ b/src/audio/xma_context.cpp
+@@ -38,10 +38,7 @@ extern "C" {
+ 
+ namespace rex::audio {
+ 
+-using stream::BitStream;
+ 
+-const uint32_t XmaContext::kBitsPerPacketHeader;
+-const uint32_t XmaContext::kOutputMaxSizeBytes;
+ 
+ XmaContext::XmaContext()
+     : work_completion_event_(rex::thread::Event::CreateAutoResetEvent(false)) {}
+@@ -91,9 +88,37 @@ int XmaContext::Setup(uint32_t id, memory::Memory* memory, uint32_t guest_ptr) {
+   // FYI: We're purposely not opening the codec here. That is done later.
+   return 0;
+ }
++memory::RingBuffer XmaContext::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
++  const uint32_t output_capacity =
++      data->output_buffer_block_count * kOutputBytesPerBlock;
++  const uint32_t output_read_offset =
++      data->output_buffer_read_offset * kOutputBytesPerBlock;
++  const uint32_t output_write_offset =
++      data->output_buffer_write_offset * kOutputBytesPerBlock;
++
++  if (output_capacity > kOutputMaxSizeBytes) {
++    REXAPU_WARN(
++        "XmaContext {}: Output buffer uses more space than expected! "
++        "(Actual: {} Max: {})",
++        id(), output_capacity, kOutputMaxSizeBytes);
++  }
++
++  uint8_t* output_buffer = memory()->TranslatePhysical(data->output_buffer_ptr);
++
++  // Output buffers are in raw PCM samples, 256 bytes per block.
++  // Output buffer is a ring buffer. We need to write from the write offset
++  // to the read offset.
++  memory::RingBuffer output_rb(output_buffer, output_capacity);
++  output_rb.set_read_offset(output_read_offset);
++  output_rb.set_write_offset(output_write_offset);
++  remaining_subframe_blocks_in_output_buffer_ =
++      (int32_t)output_rb.write_count() / kOutputBytesPerBlock;
++
++  return output_rb;
++}
+ 
+ bool XmaContext::Work() {
+-  if (!is_allocated() || !is_enabled()) {
++  if (!is_enabled() || !is_allocated()) {
+     return false;
+   }
+ 
+@@ -104,57 +129,138 @@ bool XmaContext::Work() {
+   XMA_CONTEXT_DATA data(context_ptr);
+   const XMA_CONTEXT_DATA initial_data = data;
+ 
++  // A read offset this decoder didn't store means the game set a decode
++  // position, so drop what is left of the frame it was decoding.
++  if (data.input_buffer_read_offset != last_stored_read_offset_) {
++    current_frame_remaining_subframes_ = 0;
++  }
++
+   if (!data.output_buffer_valid) {
+     return true;
+   }
+ 
+   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
+ 
+-  // Consume-only context: no input, just drain remaining subframes.
+   if (data.IsConsumeOnlyContext()) {
++    // Nothing to drain — don't touch the context or we'll reset the
++    // game's output buffer offsets, causing stale PCM to be re-read.
+     if (current_frame_remaining_subframes_ == 0) {
+       return true;
+     }
++    REXAPU_NOISY_DEBUG("XmaContext {}: Consume-only context, draining subframes", id());
+     Consume(&output_rb, &data);
+-    data.output_buffer_write_offset = output_rb.write_offset() / kOutputBytesPerBlock;
++    data.output_buffer_write_offset =
++        output_rb.write_offset() / kOutputBytesPerBlock;
++
++    if (output_rb.empty()) {
++      data.output_buffer_valid = false;
++    }
+     StoreContextMerged(data, initial_data, context_ptr);
+     return true;
+   }
+ 
+   // Minimum free blocks needed before attempting a decode.
+-  // Use subframe_decode_count (clamped to 1) instead of full frame size.
+-  const uint32_t effective_sdc = std::max(static_cast<uint32_t>(1), data.subframe_decode_count);
+-  const int32_t minimum_subframe_decode_count =
+-      static_cast<int32_t>(effective_sdc) + data.output_buffer_padding;
+-
+-  if (minimum_subframe_decode_count > remaining_subframe_blocks_in_output_buffer_) {
++  // Use the number of subframes Consume() will actually write per iteration
++  // (= subframe_decode_count, clamped to 1) plus any headroom requested by
++  // output_buffer_padding.  Using a full-frame worth of space (the old
++  // formula) was far too restrictive: games like TGM Ace use
++  // subframe_decode_count=2 on a small ring buffer and never had 8 free
++  // blocks available, causing the decoder to permanently stall.
++  // Re-read each pass: Decode() clears output_buffer_padding once it has
++  // skipped a decode position's leading subframes.
++  const uint32_t effective_sdc =
++      std::max(static_cast<uint32_t>(1), data.subframe_decode_count);
++  const auto minimum_subframe_decode_count = [&]() {
++    return static_cast<int32_t>(effective_sdc) +
++           static_cast<int32_t>(data.output_buffer_padding);
++  };
++
++  // We don't have enough space to even make one pass
++  // Waiting for decoder to return more space.
++  if (minimum_subframe_decode_count() >
++      remaining_subframe_blocks_in_output_buffer_) {
++    REXAPU_NOISY_DEBUG("XmaContext {}: No space for subframe decoding {}/{}!", id(),
++             minimum_subframe_decode_count(),
++             remaining_subframe_blocks_in_output_buffer_);
+     StoreContextMerged(data, initial_data, context_ptr);
+     return true;
+   }
+ 
+-  while (remaining_subframe_blocks_in_output_buffer_ >= minimum_subframe_decode_count) {
++  while (remaining_subframe_blocks_in_output_buffer_ >=
++         minimum_subframe_decode_count()) {
++    REXAPU_NOISY_DEBUG(
++        "XmaContext {}: Write Count: {}, Capacity: {} - {} {} Subframes: {} "
++        "Padding: {}",
++        id(), (uint32_t)output_rb.write_count(),
++        remaining_subframe_blocks_in_output_buffer_,
++        uint32_t(data.input_buffer_0_valid) + (data.input_buffer_1_valid << 1),
++        uint32_t(data.output_buffer_valid), uint32_t(data.subframe_decode_count),
++        uint32_t(data.output_buffer_padding));
++
++    const uint32_t pre_decode_offset = data.input_buffer_read_offset;
++    const uint8_t pre_remaining_subframes = current_frame_remaining_subframes_;
++
+     Decode(&data);
+     Consume(&output_rb, &data);
+ 
+-    if (!data.IsAnyInputBufferValid() || data.error_status == 4) {
++    // Don't abandon a partially consumed frame. Consume() hands over at most
++    // subframe_decode_count blocks per pass so the pass that exhausts the
++    // input typically leaves the rest of the frame undelivered. Work() has
++    // already cleared is_enabled_ and only XMAEnableContext sets it again.
++    // Game polling for the remainder therefore never kicks and nothing
++    // else can ever deliver it so keep draining until the frame is out.
++    if ((!data.IsAnyInputBufferValid() || data.error_status == 4) &&
++        current_frame_remaining_subframes_ == 0) {
++      REXAPU_NOISY_DEBUG(
++          "XmaContext {}: Work loop exit - buffers_valid={} error_status={}",
++          id(), data.IsAnyInputBufferValid(), uint32_t(data.error_status));
++      break;
++    }
++
++    // If Decode didn't advance the read offset and produced no new frame,
++    // we can't make progress. Break to avoid spinning.
++    // Only check when there were no pending subframes — if we entered this
++    // iteration with subframes remaining, Decode() intentionally skipped
++    // (offset unchanged) while Consume() drained the frame.
++    if (pre_remaining_subframes == 0 &&
++        data.input_buffer_read_offset == pre_decode_offset &&
++        current_frame_remaining_subframes_ == 0) {
++      REXAPU_NOISY_DEBUG(
++          "XmaContext {}: Decode stalled at offset {} (no progress), "
++          "waiting for next buffer",
++          id(), pre_decode_offset);
+       break;
+     }
+   }
+ 
+-  data.output_buffer_write_offset = output_rb.write_offset() / kOutputBytesPerBlock;
++  if (initial_data.IsAnyInputBufferValid()) {
++    data.output_buffer_write_offset =
++        output_rb.write_offset() / kOutputBytesPerBlock;
++
++  } else {
++    // NFS: Carbon and NFS: MW use write_offset as a stall detector
++    // make sure that they are equal if we're starved on input.
++    if (data.output_buffer_write_offset != data.output_buffer_read_offset) {
++      data.output_buffer_write_offset = data.output_buffer_read_offset;
++      data.output_buffer_valid = 0;
++    }
++  }
+ 
+-  if (output_rb.empty()) {
++  // Signal the game that the output buffer is full
++  if (remaining_subframe_blocks_in_output_buffer_ == 0 && output_rb.empty()) {
++    REXAPU_NOISY_DEBUG("XmaContext {}: Output ring buffer is full, invalidating output",
++             id());
+     data.output_buffer_valid = 0;
+   }
+ 
++  REXAPU_NOISY_DEBUG("XmaContext {}: Read Output: {} Write Output: {}", id(),
++           uint32_t(data.output_buffer_read_offset), uint32_t(data.output_buffer_write_offset));
++
+   StoreContextMerged(data, initial_data, context_ptr);
+   return true;
+ }
+ 
+-void XmaContext::Enable() {
+-  std::lock_guard<std::mutex> lock(lock_);
+-  set_is_enabled(true);
+-}
++void XmaContext::Enable() { set_is_enabled(true); }
+ 
+ bool XmaContext::Block(bool poll) {
+   if (!lock_.try_lock()) {
+@@ -169,7 +275,6 @@ bool XmaContext::Block(bool poll) {
+ 
+ void XmaContext::Clear() {
+   std::lock_guard<std::mutex> lock(lock_);
+-  REXAPU_NOISY_DEBUG("XmaContext: reset context {}", id());
+ 
+   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
+   XMA_CONTEXT_DATA data(context_ptr);
+@@ -178,6 +283,8 @@ void XmaContext::Clear() {
+ }
+ 
+ void XmaContext::ClearLocked(XMA_CONTEXT_DATA* data) {
++  REXAPU_NOISY_DEBUG("XmaContext: reset context {}", id());
++
+   data->input_buffer_0_valid = 0;
+   data->input_buffer_1_valid = 0;
+   data->output_buffer_valid = 0;
+@@ -186,47 +293,38 @@ void XmaContext::ClearLocked(XMA_CONTEXT_DATA* data) {
+   data->output_buffer_read_offset = 0;
+   data->output_buffer_write_offset = 0;
+ 
+-  ResetDecoderState();
+-}
+-
+-void XmaContext::ResetDecoderState() {
+-  // A freed or re-initialized context is a new logical stream, so the previous
+-  // wave's MDCT overlap-add tail must not survive into frame 0 of the next one.
+-  // avcodec_flush_buffers() cannot drop it: ff_xmaframes_decoder declares no
+-  // flush callback, so the call never reaches the code clearing channel[].out.
+-  // Invalidating the cached format makes PrepareDecoder reopen the codec on the
+-  // next decode, which does discard the history.
+-  if (av_context_) {
+-    av_context_->sample_rate = 0;
+-    av_context_->channels = 0;
+-  }
+-  raw_frame_.fill(0);
+-  decoded_frame_.fill(0);
+-  carry_frame_.fill(0);
+-  carry_valid_ = false;
+-  pending_output_limit_ = 0;
+-  pending_start_skip_ = 0;
+   current_frame_remaining_subframes_ = 0;
+   loop_frame_output_limit_ = 0;
+   loop_start_skip_pending_ = false;
+-}
++  last_stored_read_offset_ = UINT32_MAX;
+ 
+-void XmaContext::Disable() {
+-  std::lock_guard<std::mutex> lock(lock_);
+-  set_is_enabled(false);
++  // Flushing keeps the decoder's overlap history, so recreate the decoder for
++  // the next stream.
++  reset_decoder_ = true;
+ }
+ 
++void XmaContext::Disable() { set_is_enabled(false); }
++
+ void XmaContext::Release() {
++  // Lock it in case the decoder thread is working on it now.
+   std::lock_guard<std::mutex> lock(lock_);
+   assert_true(is_allocated());
+ 
+   set_is_allocated(false);
+-  ResetDecoderState();
+   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
+-  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
++  current_frame_remaining_subframes_ = 0;
++  last_stored_read_offset_ = UINT32_MAX;
++  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));  // Zero it.
++}
++
++int XmaContext::GetSampleRate(int id) {
++  return kIdToSampleRate[std::min(id, 3)];
+ }
+ 
+ void XmaContext::SwapInputBuffer(XMA_CONTEXT_DATA* data) {
++  // No more frames.
++  REXAPU_NOISY_DEBUG("XmaContext: SwapInputBuffer from buffer {} to {}",
++           uint32_t(data->current_buffer), uint32_t(data->current_buffer) ^ 1);
+   if (data->current_buffer == 0) {
+     data->input_buffer_0_valid = 0;
+   } else {
+@@ -236,218 +334,50 @@ void XmaContext::SwapInputBuffer(XMA_CONTEXT_DATA* data) {
+   data->input_buffer_read_offset = kBitsPerPacketHeader;
+ }
+ 
+-void XmaContext::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
+-  if (data->loop_count == 0) {
+-    return;
+-  }
+-
+-  const uint32_t loop_start = std::max(kBitsPerPacketHeader, data->loop_start);
+-  const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
+-
+-  if (data->input_buffer_read_offset != loop_end) {
+-    return;
+-  }
+-
+-  data->input_buffer_read_offset = loop_start;
+-  loop_start_skip_pending_ = true;
+-
+-  if (data->loop_count < 255) {
+-    data->loop_count--;
+-  }
+-}
+-
+-int XmaContext::GetSampleRate(int id) {
+-  return kIdToSampleRate[std::min(id, 3)];
+-}
+-
+-int16_t XmaContext::GetPacketNumber(size_t size, size_t bit_offset) {
+-  if (bit_offset < kBitsPerPacketHeader) {
+-    assert_always();
+-    return -1;
+-  }
+-  if (bit_offset >= (size << 3)) {
+-    assert_always();
+-    return -1;
+-  }
+-  size_t byte_offset = bit_offset >> 3;
+-  size_t packet_number = byte_offset / kBytesPerPacket;
+-  return static_cast<int16_t>(packet_number);
+-}
+-
+-uint32_t XmaContext::GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data) {
+-  return data->GetCurrentInputBufferPacketCount() * kBytesPerPacket;
+-}
+-
+-uint8_t* XmaContext::GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) {
+-  return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress());
+-}
+-
+-uint32_t XmaContext::GetAmountOfBitsToRead(uint32_t remaining_stream_bits, uint32_t frame_size) {
+-  return std::min(remaining_stream_bits, frame_size);
+-}
+-
+-const uint8_t* XmaContext::GetNextPacket(XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
+-                                         uint32_t current_input_packet_count) {
+-  if (next_packet_index < current_input_packet_count) {
+-    return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress()) +
+-           next_packet_index * kBytesPerPacket;
+-  }
+-
+-  const uint8_t next_buffer_index = data->current_buffer ^ 1;
+-  if (!data->IsInputBufferValid(next_buffer_index)) {
+-    return nullptr;
+-  }
+-
+-  const uint32_t next_buffer_address = data->GetInputBufferAddress(next_buffer_index);
+-  if (!next_buffer_address) {
+-    REXAPU_ERROR("XmaContext {}: Buffer marked valid but has null pointer!", id());
+-    return nullptr;
+-  }
+-
+-  return memory()->TranslatePhysical(next_buffer_address);
+-}
+-
+-uint32_t XmaContext::GetNextPacketReadOffset(uint8_t* buffer, uint32_t next_packet_index,
+-                                             uint32_t current_input_packet_count) {
+-  while (next_packet_index < current_input_packet_count) {
+-    uint8_t* next_packet = buffer + (next_packet_index * kBytesPerPacket);
+-    const uint32_t packet_frame_offset = xma::GetPacketFrameOffset(next_packet);
+-
+-    if (packet_frame_offset <= kMaxFrameSizeinBits) {
+-      return (next_packet_index * kBitsPerPacket) + packet_frame_offset;
+-    }
+-    next_packet_index++;
+-  }
+-
+-  return kBitsPerPacketHeader;
+-}
+-
+-memory::RingBuffer XmaContext::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
+-  const uint32_t output_capacity = data->output_buffer_block_count * kOutputBytesPerBlock;
+-  const uint32_t output_read_offset = data->output_buffer_read_offset * kOutputBytesPerBlock;
+-  const uint32_t output_write_offset = data->output_buffer_write_offset * kOutputBytesPerBlock;
+-
+-  if (output_capacity > kOutputMaxSizeBytes) {
+-    REXAPU_WARN(
+-        "XmaContext {}: Output buffer exceeds expected size! "
+-        "(Actual: {} Max: {})",
+-        id(), output_capacity, kOutputMaxSizeBytes);
+-  }
+-
+-  uint8_t* output_buffer = memory()->TranslatePhysical(data->output_buffer_ptr);
+-
+-  memory::RingBuffer output_rb(output_buffer, output_capacity);
+-  output_rb.set_read_offset(output_read_offset);
+-  output_rb.set_write_offset(output_write_offset);
+-  remaining_subframe_blocks_in_output_buffer_ =
+-      static_cast<int32_t>(output_rb.write_count()) / kOutputBytesPerBlock;
+-
+-  return output_rb;
+-}
+-
+-kPacketInfo XmaContext::GetPacketInfo(uint8_t* packet, uint32_t frame_offset) {
+-  kPacketInfo packet_info = {};
+-
+-  const uint32_t first_frame_offset = xma::GetPacketFrameOffset(packet);
+-  BitStream stream(packet, kBitsPerPacket);
+-  stream.SetOffset(first_frame_offset);
+-
+-  if (frame_offset < first_frame_offset) {
+-    packet_info.current_frame_ = 0;
+-    packet_info.current_frame_size_ = first_frame_offset - frame_offset;
+-  }
+-
+-  while (true) {
+-    if (stream.BitsRemaining() < kBitsPerFrameHeader) {
+-      break;
+-    }
+-
+-    const uint64_t frame_size = stream.Peek(kBitsPerFrameHeader);
+-    if (frame_size == 0 || frame_size == xma::kMaxFrameLength) {
+-      break;
+-    }
+-
+-    if (stream.offset_bits() == frame_offset) {
+-      packet_info.current_frame_ = packet_info.frame_count_;
+-      packet_info.current_frame_size_ = static_cast<uint32_t>(frame_size);
+-    }
+-
+-    packet_info.frame_count_++;
+-
+-    if (frame_size > stream.BitsRemaining()) {
+-      break;
+-    }
+-
+-    stream.Advance(frame_size - 1);
+-
+-    if (stream.Read(1) == 0) {
+-      break;
+-    }
+-  }
+-
+-  if (xma::IsPacketXma2Type(packet)) {
+-    const uint8_t xma2_frame_count = xma::GetPacketFrameCount(packet);
+-    if (xma2_frame_count > packet_info.frame_count_) {
+-      if (packet_info.current_frame_size_ == 0) {
+-        packet_info.current_frame_ = packet_info.frame_count_;
+-      }
+-      packet_info.frame_count_ = xma2_frame_count;
+-    }
+-  }
+-  return packet_info;
+-}
+-
+-void XmaContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
+-                                    const XMA_CONTEXT_DATA& initial_data, uint8_t* context_ptr) {
+-  XMA_CONTEXT_DATA fresh(context_ptr);
+-
+-  fresh.loop_count = data.loop_count;
+-  fresh.output_buffer_write_offset = data.output_buffer_write_offset;
+-  if (initial_data.input_buffer_0_valid && !data.input_buffer_0_valid) {
+-    fresh.input_buffer_0_valid = 0;
+-  }
+-  if (initial_data.input_buffer_1_valid && !data.input_buffer_1_valid) {
+-    fresh.input_buffer_1_valid = 0;
+-  }
+-
+-  if (initial_data.output_buffer_valid && !data.output_buffer_valid) {
+-    fresh.output_buffer_valid = 0;
+-  }
+-
+-  fresh.input_buffer_read_offset = data.input_buffer_read_offset;
+-  fresh.error_status = data.error_status;
+-  fresh.current_buffer = data.current_buffer;
+-  fresh.output_buffer_read_offset = data.output_buffer_read_offset;
+-
+-  fresh.Store(context_ptr);
+-}
+-
+-void XmaContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
++void XmaContext::Consume(memory::RingBuffer* output_rb,
++                            const XMA_CONTEXT_DATA* const data) {
+   if (!current_frame_remaining_subframes_) {
+     return;
+   }
+ 
++  // Check if the loop end truncation limit has been reached.
++  // Total subframes for this frame minus remaining gives how many have already
++  // been consumed.  If that reaches the limit, discard the rest.
+   if (loop_frame_output_limit_ > 0) {
+-    const uint8_t total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock)
+-                                    << data->is_stereo;
+-    const uint8_t consumed = total_subframes - current_frame_remaining_subframes_;
++    const uint8_t total_subframes =
++        (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
++    const uint8_t consumed =
++        total_subframes - current_frame_remaining_subframes_;
+     if (consumed >= loop_frame_output_limit_) {
+-      remaining_subframe_blocks_in_output_buffer_ -= data->output_buffer_padding;
++      // Charge headroom as if the frame completed normally so the Work()
++      // loop doesn't overestimate available output space.
++      REXAPU_NOISY_DEBUG(
++          "XmaContext {}: Loop end truncation: discarding {} remaining "
++          "subframes (limit {})",
++          id(), current_frame_remaining_subframes_, loop_frame_output_limit_);
++      remaining_subframe_blocks_in_output_buffer_ -=
++          data->output_buffer_padding;
+       current_frame_remaining_subframes_ = 0;
+       loop_frame_output_limit_ = 0;
+       return;
+     }
+   }
+ 
+-  const uint8_t effective_sdc = std::max(static_cast<uint32_t>(1), data->subframe_decode_count);
+-  int8_t subframes_to_write = std::min(static_cast<int8_t>(current_frame_remaining_subframes_),
+-                                       static_cast<int8_t>(effective_sdc));
++  // Guard against subframe_decode_count == 0 which would cause zero progress
++  // and an infinite loop in Work().  Treat 0 as 1 (minimum progress).
++  const uint8_t effective_sdc =
++      std::max(static_cast<uint32_t>(1), data->subframe_decode_count);
++  int8_t subframes_to_write = std::min(
++      (int8_t)current_frame_remaining_subframes_, (int8_t)effective_sdc);
+ 
++  // Clamp to loop end limit if active.
+   if (loop_frame_output_limit_ > 0) {
+-    const uint8_t total_subframes = (kBytesPerFrameChannel / kOutputBytesPerBlock)
+-                                    << data->is_stereo;
+-    const uint8_t consumed = total_subframes - current_frame_remaining_subframes_;
+-    const int8_t remaining_until_limit = static_cast<int8_t>(loop_frame_output_limit_ - consumed);
++    const uint8_t total_subframes =
++        (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
++    const uint8_t consumed =
++        total_subframes - current_frame_remaining_subframes_;
++    const int8_t remaining_until_limit =
++        (int8_t)(loop_frame_output_limit_ - consumed);
+     if (subframes_to_write > remaining_until_limit) {
+       subframes_to_write = remaining_until_limit;
+     }
+@@ -457,78 +387,33 @@ void XmaContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA*
+       ((kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo) -
+       current_frame_remaining_subframes_;
+ 
+-  output_rb->Write(raw_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset),
+-                   subframes_to_write * kOutputBytesPerBlock);
++  output_rb->Write(
++      raw_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset),
++      subframes_to_write * kOutputBytesPerBlock);
+ 
+-  const int8_t headroom = (current_frame_remaining_subframes_ - subframes_to_write == 0)
+-                              ? data->output_buffer_padding
+-                              : 0;
++  // Reserve extra blocks as headroom when unk_skip_decode is set.
++  // Only apply when the frame is fully consumed to avoid double-counting.
++  const int8_t headroom =
++      (current_frame_remaining_subframes_ - subframes_to_write == 0)
++          ? data->output_buffer_padding
++          : 0;
+ 
+   remaining_subframe_blocks_in_output_buffer_ -= subframes_to_write + headroom;
+   current_frame_remaining_subframes_ -= subframes_to_write;
+-}
+-
+-int XmaContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
+-  sample_rate = GetSampleRate(sample_rate);
+-
+-  uint32_t channels = is_two_channel ? 2 : 1;
+-  if (av_context_->sample_rate != sample_rate ||
+-      av_context_->channels != static_cast<int>(channels)) {
+-    REXAPU_NOISY_DEBUG("XmaContext {}: Codec reinit: rate {} -> {}, channels {} -> {}", id(),
+-                       av_context_->sample_rate, sample_rate, av_context_->channels, channels);
+-    avcodec_free_context(&av_context_);
+-    av_context_ = avcodec_alloc_context3(av_codec_);
+-
+-    av_context_->sample_rate = sample_rate;
+-    av_context_->channels = channels;
+-    av_context_->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+-
+-    if (avcodec_open2(av_context_, av_codec_, NULL) < 0) {
+-      REXAPU_ERROR("XmaContext: Failed to reopen FFmpeg context");
+-      return -1;
+-    }
+-    return 1;
+-  }
+-  return 0;
+-}
+-
+-void XmaContext::PreparePacket(uint32_t frame_size, uint32_t frame_padding) {
+-  av_packet_->data = xma_frame_.data();
+-  av_packet_->size = static_cast<int>(1 + ((frame_padding + frame_size) / 8) +
+-                                      (((frame_padding + frame_size) % 8) ? 1 : 0));
+-
+-  auto padding_end = av_packet_->size * 8 - (8 + frame_padding + frame_size);
+-  assert_true(padding_end < 8);
+-  xma_frame_[0] = ((frame_padding & 7) << 5) | ((padding_end & 7) << 2);
+-}
+-
+-bool XmaContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_packet,
+-                              AVFrame* av_frame) {
+-  auto ret = avcodec_send_packet(av_context, av_packet);
+-  if (ret < 0) {
+-    char errbuf[AV_ERROR_MAX_STRING_SIZE];
+-    av_strerror(ret, errbuf, sizeof(errbuf));
+-    REXAPU_ERROR("XmaContext {}: Error sending packet for decoding: {} ({})", id(), errbuf, ret);
+-    return false;
+-  }
+-  ret = avcodec_receive_frame(av_context, av_frame);
+ 
+-  if (ret == AVERROR(EAGAIN)) {
+-    return false;
+-  }
+-  if (ret < 0) {
+-    char errbuf[AV_ERROR_MAX_STRING_SIZE];
+-    av_strerror(ret, errbuf, sizeof(errbuf));
+-    REXAPU_ERROR("XmaContext {}: Error during decoding: {} ({})", id(), errbuf, ret);
+-    return false;
+-  }
+-  return true;
++  REXAPU_NOISY_DEBUG("XmaContext {}: Consume: {} - {} - {} - {} - {}", id(),
++           remaining_subframe_blocks_in_output_buffer_,
++           uint32_t(data->output_buffer_write_offset), uint32_t(data->output_buffer_read_offset),
++           output_rb->write_offset(), current_frame_remaining_subframes_);
+ }
+ 
+ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+   SCOPE_profile_cpu_f("apu");
+ 
++  // No available data.
+   if (!data->IsAnyInputBufferValid()) {
++    REXAPU_NOISY_DEBUG("XmaContext {}: Decode skipped - no valid input buffers", id());
++    // data->error_status = 4;
+     return;
+   }
+ 
+@@ -537,8 +422,12 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+   }
+ 
+   if (!data->IsCurrentInputBufferValid()) {
++    REXAPU_NOISY_DEBUG("XmaContext {}: Current buffer {} invalid, swapping to other",
++             id(), uint32_t(data->current_buffer));
+     SwapInputBuffer(data);
+     if (!data->IsCurrentInputBufferValid()) {
++      REXAPU_NOISY_DEBUG("XmaContext {}: Both buffers invalid after swap, aborting",
++               id());
+       return;
+     }
+   }
+@@ -547,31 +436,44 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+ 
+   input_buffer_.fill(0);
+ 
+-  // Loop-end frame: decode it here (output limited to loop_subframe_end),
+-  // jump to loop_start afterwards in the next-offset step.
+-  bool is_loop_end_frame = false;
+-  if (data->loop_count > 0) {
+-    const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
+-    is_loop_end_frame = (data->input_buffer_read_offset == loop_end);
+-  }
++  // Each pass decodes the loop end frame before jumping back to loop_start,
++  // so UpdateLoopStatus runs after it is decoded.
++  const bool is_loop_end_frame =
++      HasLoopEnd(data) && data->input_buffer_read_offset == data->loop_end;
+ 
+   if (!data->output_buffer_block_count) {
+-    REXAPU_ERROR("XmaContext {}: Error - Received 0 for output_buffer_block_count!", id());
++    REXAPU_ERROR("XmaContext {}: Error - Received 0 for output_buffer_block_count!",
++           id());
+     return;
+   }
+ 
++  REXAPU_NOISY_DEBUG(
++      "Processing context {} (offset {}, buffer {}, ptr {:p}, output buffer "
++      "{:08X}, output buffer count {})",
++      id(), uint32_t(data->input_buffer_read_offset), uint32_t(data->current_buffer),
++      static_cast<void*>(current_input_buffer), uint32_t(data->output_buffer_ptr),
++      uint32_t(data->output_buffer_block_count));
++
++  // Games like Dirt 2 can kick the decoder with read offset 0 (pointing into
++  // the packet header) before filling in a valid offset. Clamp to the first
++  // valid data position to avoid rejecting the packet entirely.
+   if (data->input_buffer_read_offset < kBitsPerPacketHeader) {
++    REXAPU_WARN(
++        "XmaContext {}: Read offset {} is inside packet header, clamping to {}",
++        id(), uint32_t(data->input_buffer_read_offset), kBitsPerPacketHeader);
+     data->input_buffer_read_offset = kBitsPerPacketHeader;
+   }
+ 
+   const uint32_t current_input_size = GetCurrentInputBufferSize(data);
+-  const uint32_t current_input_packet_count = current_input_size / kBytesPerPacket;
++  const uint32_t current_input_packet_count =
++      current_input_size / kBytesPerPacket;
+ 
+-  const int16_t packet_index = GetPacketNumber(current_input_size, data->input_buffer_read_offset);
++  const int16_t packet_index =
++      GetPacketNumber(current_input_size, data->input_buffer_read_offset);
+ 
+   if (packet_index == -1) {
+     REXAPU_ERROR("XmaContext {}: Invalid packet index. Input read offset: {}", id(),
+-                 static_cast<uint32_t>(data->input_buffer_read_offset));
++           uint32_t(data->input_buffer_read_offset));
+     return;
+   }
+ 
+@@ -579,18 +481,33 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+   const uint32_t packet_first_frame_offset = xma::GetPacketFrameOffset(packet);
+   uint32_t relative_offset = data->input_buffer_read_offset % kBitsPerPacket;
+ 
++  // If the read offset is before the first frame in this packet we're in the
++  // tail of a split frame from the previous packet.  We don't have the
++  // beginning of that frame so skip ahead to the first complete frame.
++  // This also guards against games that kick the decoder with an offset
++  // pointing into the packet header (e.g. Dirt 2).
+   if (relative_offset < packet_first_frame_offset) {
+-    data->input_buffer_read_offset = (packet_index * kBitsPerPacket) + packet_first_frame_offset;
++    REXAPU_NOISY_DEBUG(
++        "XmaContext {}: Skipping split frame tail in packet {} "
++        "(offset {} -> first frame {})",
++        id(), packet_index, relative_offset, packet_first_frame_offset);
++    data->input_buffer_read_offset =
++        (packet_index * kBitsPerPacket) + packet_first_frame_offset;
+     relative_offset = packet_first_frame_offset;
+   }
+-
+   const uint8_t skip_count = xma::GetPacketSkipCount(packet);
+ 
+-  // Full packet skip (0xFF) -- no new frames begin in this packet.
++  // Full packet skip — no new frames begin in this packet (XMA2: 0xFF,
++  // XMA1: lower 8 bits of 0x7FF also reads as 0xFF).  Advance to the
++  // next sequential packet instead of trying to parse frames.
+   if (skip_count == 0xFF) {
+-    uint32_t next_input_offset =
+-        GetNextPacketReadOffset(current_input_buffer, packet_index + 1, current_input_packet_count);
+-    if (next_input_offset == kBitsPerPacketHeader) {
++    REXAPU_NOISY_DEBUG("XmaContext {}: Full packet skip (0xFF) at packet {}/{}", id(),
++             packet_index, current_input_packet_count);
++    const uint32_t next_packet_index_skip = packet_index + 1;
++    uint32_t next_input_offset = GetNextPacketReadOffset(
++        data, next_packet_index_skip, current_input_packet_count);
++    if (next_packet_index_skip >= current_input_packet_count ||
++        next_input_offset == kBitsPerPacketHeader) {
+       SwapInputBuffer(data);
+     }
+     data->input_buffer_read_offset = next_input_offset;
+@@ -601,145 +518,557 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+   const uint32_t packet_to_skip = skip_count + 1;
+   const uint32_t next_packet_index = packet_index + packet_to_skip;
+ 
+-  // Frame header split across packet boundary.
++  // Frame header split across packet boundary — combine packets to read
++  // the full 15-bit header and resolve the real frame size.
+   if (packet_info.current_frame_size_ == 0) {
+-    const uint8_t* next_packet = GetNextPacket(data, next_packet_index, current_input_packet_count);
++    REXAPU_NOISY_DEBUG(
++        "XmaContext {}: Split frame header at packet {} boundary, "
++        "combining with next packet {}",
++        id(), packet_index, next_packet_index);
++    const uint8_t* next_packet =
++        GetNextPacket(data, next_packet_index, current_input_packet_count);
+     if (!next_packet) {
++      // Next buffer not available yet.  We can't resolve the split header
++      // without it, so consume (swap) the current buffer and move on.
++      REXAPU_NOISY_DEBUG(
++          "XmaContext {}: Split frame header at packet {}, next buffer "
++          "unavailable — swapping input buffer",
++          id(), packet_index);
+       SwapInputBuffer(data);
+       return;
+     }
+-    std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
+-    std::memcpy(input_buffer_.data() + kBytesPerPacketData, next_packet + kBytesPerPacketHeader,
++    std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader,
+                 kBytesPerPacketData);
++    std::memcpy(input_buffer_.data() + kBytesPerPacketData,
++                next_packet + kBytesPerPacketHeader, kBytesPerPacketData);
+ 
+-    BitStream combined(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
++    stream::BitStream combined(input_buffer_.data(),
++                       (kBitsPerPacket - kBitsPerPacketHeader) * 2);
+     combined.SetOffset(relative_offset - kBitsPerPacketHeader);
+ 
+     uint64_t frame_size = combined.Peek(kBitsPerFrameHeader);
+-    if (frame_size == xma::kMaxFrameLength) {
++    if (frame_size == kMaxFrameLength) {
++      REXAPU_WARN(
++          "XmaContext {}: Split header resolved to kMaxFrameLength (0x7FFF), "
++          "setting error_status=4",
++          id());
++      // Matching split-body error handling below; correct error code unknown.
+       data->error_status = 4;
+       return;
+     }
+-    packet_info.current_frame_size_ = static_cast<uint32_t>(frame_size);
++    packet_info.current_frame_size_ = (uint32_t)frame_size;
+   }
+ 
+-  BitStream stream(current_input_buffer, (packet_index + 1) * kBitsPerPacket);
++  stream::BitStream stream =
++      stream::BitStream(current_input_buffer, (packet_index + 1) * kBitsPerPacket);
+   stream.SetOffset(data->input_buffer_read_offset);
+ 
+-  const uint64_t bits_to_copy = GetAmountOfBitsToRead(static_cast<uint32_t>(stream.BitsRemaining()),
+-                                                      packet_info.current_frame_size_);
++  const uint64_t bits_to_copy = GetAmountOfBitsToRead(
++      (uint32_t)stream.BitsRemaining(), packet_info.current_frame_size_);
+ 
+   if (bits_to_copy == 0) {
+-    REXAPU_ERROR("XmaContext {}: There are no bits to copy!", id());
++    REXAPU_ERROR("XmaContext {}: There is no bits to copy!", id());
+     SwapInputBuffer(data);
+     return;
+   }
+ 
+   if (packet_info.isLastFrameInPacket()) {
++    // Frame is a splitted frame
+     if (stream.BitsRemaining() < packet_info.current_frame_size_) {
+       const uint8_t* next_packet =
+           GetNextPacket(data, next_packet_index, current_input_packet_count);
++
+       if (!next_packet) {
++        // Error path
++        // Decoder probably should return error here
++        // Not sure what error code should be returned
+         data->error_status = 4;
+         return;
+       }
+-      std::memcpy(input_buffer_.data() + kBytesPerPacketData, next_packet + kBytesPerPacketHeader,
+-                  kBytesPerPacketData);
++      // Copy next packet to buffer
++      std::memcpy(input_buffer_.data() + kBytesPerPacketData,
++                  next_packet + kBytesPerPacketHeader, kBytesPerPacketData);
+     }
+   }
+ 
+-  std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
++  // Copy current packet to buffer
++  std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader,
++              kBytesPerPacketData);
+ 
+-  stream = BitStream(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
++  stream = stream::BitStream(input_buffer_.data(),
++                     (kBitsPerPacket - kBitsPerPacketHeader) * 2);
+   stream.SetOffset(relative_offset - kBitsPerPacketHeader);
+ 
+   xma_frame_.fill(0);
+ 
+-  const uint32_t padding_start =
+-      static_cast<uint8_t>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
++  REXAPU_NOISY_DEBUG(
++      "XmaContext {}: Reading Frame {}/{} (size: {}) From Packet "
++      "{}/{}",
++      id(), (int32_t)packet_info.current_frame_, packet_info.frame_count_,
++      packet_info.current_frame_size_, packet_index,
++      current_input_packet_count);
+ 
+-  decoded_frame_.fill(0);
++  const uint32_t padding_start = static_cast<uint8_t>(
++      stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
+ 
+-  if (PrepareDecoder(data->sample_rate, bool(data->is_stereo)) == 1) {
+-    // Reopening the codec restarts its output; the carried tail belongs to the
+-    // old stream.
+-    carry_valid_ = false;
+-  }
+-  PreparePacket(packet_info.current_frame_size_, padding_start);
+-  const bool decoded = DecodePacket(av_context_, av_packet_, av_frame_);
+-  if (decoded) {
+-    ConvertFrame(reinterpret_cast<const uint8_t**>(&av_frame_->data), bool(data->is_stereo),
+-                 decoded_frame_.data());
++  raw_frame_.fill(0);
+ 
+-    // Realign the decoder's output onto the bitstream's sample numbering: the
+-    // samples of the frame just decoded run from kDecoderStartPadding into this
+-    // block and finish in the head of the next one.
+-    const size_t pad_bytes = kDecoderStartPadding * kBytesPerSample << data->is_stereo;
+-    const size_t carry_bytes = (kBytesPerFrameChannel << data->is_stereo) - pad_bytes;
++  PrepareDecoder(data->sample_rate, bool(data->is_stereo));
++  PreparePacket(packet_info.current_frame_size_, padding_start);
++  if (DecodePacket(av_context_, av_packet_, av_frame_)) {
++    // dump_raw(av_frame_, id());
++    ConvertFrame(reinterpret_cast<const uint8_t**>(&av_frame_->data),
++                 bool(data->is_stereo), raw_frame_.data());
++    current_frame_remaining_subframes_ = 4 << data->is_stereo;
+ 
+     // Loop end: limit output to subframes 0..loop_subframe_end.
+-    const uint8_t decoded_output_limit =
+-        is_loop_end_frame ? static_cast<uint8_t>((data->loop_subframe_end + 1) << data->is_stereo)
+-                          : 0;
+-    // Loop start: skip leading subframes per loop_subframe_skip. skip == 4
+-    // means the whole frame is a warm-up frame (frame-aligned loop start):
+-    // decode seeds the codec state, output is fully discarded.
+-    const uint8_t decoded_start_skip =
+-        loop_start_skip_pending_ ? static_cast<uint8_t>(data->loop_subframe_skip << data->is_stereo)
+-                                 : 0;
+-    loop_start_skip_pending_ = false;
+-
+-    if (carry_valid_) {
+-      std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
+-      std::memcpy(raw_frame_.data() + carry_bytes, decoded_frame_.data(), pad_bytes);
+-
+-      current_frame_remaining_subframes_ = 4 << data->is_stereo;
+-      loop_frame_output_limit_ = pending_output_limit_;
+-      current_frame_remaining_subframes_ -=
+-          std::min(pending_start_skip_, current_frame_remaining_subframes_);
++    if (is_loop_end_frame) {
++      loop_frame_output_limit_ = (data->loop_subframe_end + 1)
++                                 << data->is_stereo;
++      REXAPU_NOISY_DEBUG(
++          "XmaContext {}: Loop end frame - limiting output to {} subframes "
++          "(loop_subframe_end={})",
++          id(), loop_frame_output_limit_, uint32_t(data->loop_subframe_end));
++    } else {
++      loop_frame_output_limit_ = 0;
+     }
+ 
+-    std::memcpy(carry_frame_.data(), decoded_frame_.data() + pad_bytes, carry_bytes);
+-    carry_valid_ = true;
+-    pending_output_limit_ = decoded_output_limit;
+-    pending_start_skip_ = decoded_start_skip;
+-  } else {
+-    // A dropped frame breaks the carry's adjacency; re-prime rather than splice
+-    // two blocks that are not neighbors.
+-    carry_valid_ = false;
++    // Loop start: skip leading subframes per loop_subframe_skip.
++    // Reducing remaining shifts the read offset forward in Consume().
++    if (loop_start_skip_pending_) {
++      const uint8_t skip = data->loop_subframe_skip << data->is_stereo;
++      if (skip < current_frame_remaining_subframes_) {
++        REXAPU_NOISY_DEBUG(
++            "XmaContext {}: Loop start - skipping {} leading subframes "
++            "(loop_subframe_skip={})",
++            id(), skip, uint32_t(data->loop_subframe_skip));
++        current_frame_remaining_subframes_ -= skip;
++      }
++      loop_start_skip_pending_ = false;
++    }
++
++    // Decode position start: skip the leading subframes the game asked for,
++    // then clear the count.
++    if (data->output_buffer_padding) {
++      const uint8_t skip = data->output_buffer_padding << data->is_stereo;
++      if (skip < current_frame_remaining_subframes_) {
++        REXAPU_NOISY_DEBUG(
++            "XmaContext {}: Decode position - skipping {} leading subframes",
++            id(), skip);
++        current_frame_remaining_subframes_ -= skip;
++      }
++      data->output_buffer_padding = 0;
++    }
+   }
+ 
+-  // Compute where to go next.
+   if (is_loop_end_frame) {
+     UpdateLoopStatus(data);
+     return;
+   }
+ 
++  // Compute where to go next.
+   if (!packet_info.isLastFrameInPacket()) {
+     const uint32_t next_frame_offset =
+         (data->input_buffer_read_offset + bits_to_copy) % kBitsPerPacket;
+-    data->input_buffer_read_offset = (packet_index * kBitsPerPacket) + next_frame_offset;
++
++    REXAPU_NOISY_DEBUG("XmaContext {}: Index: {}/{} - Next frame offset: {}", id(),
++             (int32_t)packet_info.current_frame_, packet_info.frame_count_,
++             next_frame_offset);
++
++    data->input_buffer_read_offset =
++        (packet_index * kBitsPerPacket) + next_frame_offset;
+     return;
+   }
+ 
+-  uint32_t next_input_offset =
+-      GetNextPacketReadOffset(current_input_buffer, next_packet_index, current_input_packet_count);
++  const uint8_t* next_packet =
++      GetNextPacket(data, next_packet_index, current_input_packet_count);
+ 
+-  if (next_input_offset == kBitsPerPacketHeader) {
++  if (!next_packet) {
++    REXAPU_NOISY_DEBUG(
++        "XmaContext {}: Last frame in packet {}, next packet {} unavailable "
++        "(end of buffer)",
++        id(), packet_index, next_packet_index);
++  }
++
++  uint32_t next_input_offset = GetNextPacketReadOffset(
++      data, next_packet_index, current_input_packet_count);
++
++  if (next_packet_index >= current_input_packet_count ||
++      next_input_offset == kBitsPerPacketHeader) {
+     SwapInputBuffer(data);
++  }
++
++  if (next_input_offset == kBitsPerPacketHeader) {
++    // We're at start of next buffer
++    // If it have any frame in this packet decoder should go to first frame in
++    // packet If it doesn't have any frame then it should immediatelly go to
++    // next packet
+     if (data->IsAnyInputBufferValid()) {
+       next_input_offset = xma::GetPacketFrameOffset(
+           memory()->TranslatePhysical(data->GetCurrentInputBufferAddress()));
+ 
+       if (next_input_offset > kMaxFrameSizeinBits) {
++        REXAPU_NOISY_DEBUG(
++            "XmaContext {}: Next buffer contains no frames in packet! Frame "
++            "offset: {}",
++            id(), next_input_offset);
+         SwapInputBuffer(data);
+         return;
+       }
++      REXAPU_NOISY_DEBUG("XmaContext {}: Next buffer first frame starts at: {}", id(),
++               next_input_offset);
+     }
+   }
+   data->input_buffer_read_offset = next_input_offset;
++  return;
++}
++
++//  Frame & Packet searching methods
++
++bool XmaContext::HasLoopEnd(const XMA_CONTEXT_DATA* data) {
++  return data->loop_count > 0 && data->loop_end >= kBitsPerPacketHeader;
++}
++
++void XmaContext::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
++  if (!HasLoopEnd(data)) {
++    return;
++  }
++
++  const uint32_t loop_start = std::max(kBitsPerPacketHeader, data->loop_start);
++
++  REXAPU_NOISY_DEBUG("XmaContext {}: Looped Data: {} < {} (Start: {}) Remaining: {}",
++           id(), uint32_t(data->input_buffer_read_offset), uint32_t(data->loop_end),
++           uint32_t(data->loop_start), uint32_t(data->loop_count));
++
++  if (data->input_buffer_read_offset != data->loop_end) {
++    return;
++  }
++
++  data->input_buffer_read_offset = loop_start;
++  loop_start_skip_pending_ = true;
++
++  if (data->loop_count != 255) {
++    data->loop_count--;
++  }
++}
++
++kPacketHandle XmaContext::GetPacketHandle(
++    XMA_CONTEXT_DATA* data, uint32_t buffer_index, uint32_t packet_index,
++    uint32_t current_input_packet_count) {
++  kPacketHandle result{};
++  bool is_packet_in_next_buffer = packet_index >= current_input_packet_count;
++  if (is_packet_in_next_buffer) {
++    buffer_index = buffer_index ^ 1;
++    packet_index = packet_index - current_input_packet_count;
++  }
++
++  if (!data->IsInputBufferValid(buffer_index)) {
++    return result;
++  }
++
++  const uint32_t next_buffer_address =
++      data->GetInputBufferAddress(buffer_index);
++  if (!next_buffer_address) {
++    // This should never occur but there is always a chance
++    REXAPU_ERROR(
++        "XmaContext {}: the packet is expected to be in the {} buffer, "
++        "but the buffer marked valid is null pointer!",
++        id(), is_packet_in_next_buffer ? "next" : "current");
++    return result;
++  }
++
++  const uint32_t next_buffer_packet_count =
++      data->GetInputBufferPacketCount(buffer_index);
++  if (packet_index >= next_buffer_packet_count) {
++    REXAPU_ERROR(
++        "XmaContext {}: the packet is expected to be in the {} buffer, "
++        "but the buffer is too short to contain this packet!",
++        id(), is_packet_in_next_buffer ? "next" : "current");
++    return result;
++  }
++
++  result.buffer_index_ = buffer_index;
++  result.packet_index_ = packet_index;
++  result.is_valid_ = true;
++  return result;
++}
++
++const uint8_t* XmaContext::GetNextPacket(
++    XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
++    uint32_t current_input_packet_count) {
++  kPacketHandle packet_handle =
++      GetPacketHandle(data, data->current_buffer, next_packet_index,
++                      current_input_packet_count);
++  if (!packet_handle.is_valid_) {
++    return nullptr;
++  }
++
++  const uint32_t next_buffer_address =
++      data->GetInputBufferAddress(packet_handle.buffer_index_);
++  return memory()->TranslatePhysical(next_buffer_address) +
++         packet_handle.packet_index_ * kBytesPerPacket;
++}
++
++const uint32_t XmaContext::GetNextPacketReadOffset(
++    uint8_t* buffer, uint32_t next_packet_index,
++    uint32_t current_input_packet_count) {
++  // Scan forward for the next packet that contains a new frame.
++  while (next_packet_index < current_input_packet_count) {
++    uint8_t* next_packet = buffer + (next_packet_index * kBytesPerPacket);
++    const uint32_t packet_frame_offset = xma::GetPacketFrameOffset(next_packet);
++
++    if (packet_frame_offset <= kMaxFrameSizeinBits) {
++      const uint32_t new_input_buffer_offset =
++          (next_packet_index * kBitsPerPacket) + packet_frame_offset;
++
++      REXAPU_NOISY_DEBUG("XmaContext {}: new offset: {} packet_offset: {} packet: {}/{}",
++               id(), new_input_buffer_offset, packet_frame_offset,
++               next_packet_index, current_input_packet_count);
++      return new_input_buffer_offset;
++    }
++
++    // No frame *starts* in this packet, it is entirely the continuation of
++    // a frame split across the packet boundary.  Follow this packet's own
++    // skip count to the next packet of the same sub-stream.
++    const uint8_t next_skip = xma::GetPacketSkipCount(next_packet);
++    if (next_skip == 0xFF) {
++      break;
++    }
++    next_packet_index += next_skip + 1;
++  }
++
++  return kBitsPerPacketHeader;
++}
++
++const uint32_t XmaContext::GetNextPacketReadOffset(
++    XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
++    uint32_t current_input_packet_count) {
++  kPacketHandle packet_handle =
++      GetPacketHandle(data, data->current_buffer, next_packet_index,
++                      current_input_packet_count);
++  if (!packet_handle.is_valid_) {
++    return kBitsPerPacketHeader;
++  }
++
++  const uint32_t next_buffer_address =
++      data->GetInputBufferAddress(packet_handle.buffer_index_);
++  return GetNextPacketReadOffset(
++      memory()->TranslatePhysical(next_buffer_address),
++      packet_handle.packet_index_,
++      data->GetInputBufferPacketCount(packet_handle.buffer_index_));
+ }
+ 
++const uint32_t XmaContext::GetAmountOfBitsToRead(
++    const uint32_t remaining_stream_bits, const uint32_t frame_size) {
++  return std::min(remaining_stream_bits, frame_size);
++}
++
++uint32_t XmaContext::GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data) {
++  return data->GetCurrentInputBufferPacketCount() * kBytesPerPacket;
++}
++
++uint8_t* XmaContext::GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) {
++  return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress());
++}
++
++const kPacketInfo XmaContext::GetPacketInfo(uint8_t* packet,
++                                               uint32_t frame_offset) {
++  kPacketInfo packet_info = {};
++
++  const uint32_t first_frame_offset = xma::GetPacketFrameOffset(packet);
++  stream::BitStream stream(packet, kBitsPerPacket);
++  stream.SetOffset(first_frame_offset);
++
++  // Handling of splitted frame
++  if (frame_offset < first_frame_offset) {
++    packet_info.current_frame_ = 0;
++    packet_info.current_frame_size_ = first_frame_offset - frame_offset;
++  }
++
++  while (true) {
++    if (stream.BitsRemaining() < kBitsPerFrameHeader) {
++      // This frame's 15-bit header runs into the next packet, so its size
++      // isn't readable yet. Count it anyway, or the caller takes the previous
++      // frame for the packet's last and skips straight past this one. Size 0
++      // sends it to the split-header path.
++      if (stream.BitsRemaining() > 0) {
++        if (stream.offset_bits() == frame_offset) {
++          packet_info.current_frame_ = packet_info.frame_count_;
++          packet_info.current_frame_size_ = 0;
++        }
++        packet_info.frame_count_++;
++      }
++      break;
++    }
++
++    const uint64_t frame_size = stream.Peek(kBitsPerFrameHeader);
++    if (frame_size == 0 || frame_size == kMaxFrameLength) {
++      break;
++    }
++
++    if (stream.offset_bits() == frame_offset) {
++      packet_info.current_frame_ = packet_info.frame_count_;
++      packet_info.current_frame_size_ = (uint32_t)frame_size;
++    }
++
++    packet_info.frame_count_++;
++
++    if (frame_size > stream.BitsRemaining()) {
++      // Last frame.
++      break;
++    }
++
++    stream.Advance(frame_size - 1);
++
++    // Read the trailing bit to see if frames follow
++    if (stream.Read(1) == 0) {
++      break;
++    }
++  }
++
++  if (xma::IsPacketXma2Type(packet)) {
++    const uint8_t xma2_frame_count = xma::GetPacketFrameCount(packet);
++    if (xma2_frame_count > packet_info.frame_count_) {
++      // Frame header split across packet boundary — scanner couldn't
++      // peek the full 15-bit header. Trust the XMA2 header count.
++      if (packet_info.current_frame_size_ == 0) {
++        // Current frame is the split-header frame
++        packet_info.current_frame_ = packet_info.frame_count_;
++      }
++      packet_info.frame_count_ = xma2_frame_count;
++    } else if (xma2_frame_count != packet_info.frame_count_) {
++      REXAPU_ERROR(
++          "XmaContext {}: XMA2 packet header defines different amount of "
++          "frames than internally found! (Header: {} Found: {})",
++          id(), xma2_frame_count, packet_info.frame_count_);
++    }
++  }
++  return packet_info;
++}
++
++int16_t XmaContext::GetPacketNumber(size_t size, size_t bit_offset) {
++  if (bit_offset < kBitsPerPacketHeader) {
++    assert_always();
++    return -1;
++  }
++
++  if (bit_offset >= (size << 3)) {
++    assert_always();
++    return -1;
++  }
++
++  size_t byte_offset = bit_offset >> 3;
++  size_t packet_number = byte_offset / kBytesPerPacket;
++
++  return (int16_t)packet_number;
++}
++
++int XmaContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
++  sample_rate = GetSampleRate(sample_rate);
++
++  // Re-initialize the context with new sample rate and channels.
++  uint32_t channels = is_two_channel ? 2 : 1;
++  if (reset_decoder_ || av_context_->sample_rate != sample_rate ||
++      av_context_->channels != static_cast<int>(channels)) {
++    reset_decoder_ = false;
++    REXAPU_NOISY_DEBUG("XmaContext {}: Codec reinit: rate {} -> {}, channels {} -> {}",
++             id(), av_context_->sample_rate, sample_rate,
++             av_context_->channels, channels);
++    // We have to recreate the codec context so it'll realloc whatever data it
++    // needs.
++    avcodec_free_context(&av_context_);
++    av_context_ = avcodec_alloc_context3(av_codec_);
++
++    av_context_->sample_rate = sample_rate;
++    av_context_->channels = channels;
++    av_context_->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
++
++    if (avcodec_open2(av_context_, av_codec_, nullptr) < 0) {
++      REXAPU_ERROR("XmaContext: Failed to reopen FFmpeg context");
++      return -1;
++    }
++    return 1;
++  }
++  return 0;
++}
++
++void XmaContext::PreparePacket(const uint32_t frame_size,
++                                  const uint32_t frame_padding) {
++  av_packet_->data = xma_frame_.data();
++  av_packet_->size =
++      static_cast<int>(1 + ((frame_padding + frame_size) / 8) +
++                       (((frame_padding + frame_size) % 8) ? 1 : 0));
++
++  auto padding_end = av_packet_->size * 8 - (8 + frame_padding + frame_size);
++  assert_true(padding_end < 8);
++  xma_frame_[0] = ((frame_padding & 7) << 5) | ((padding_end & 7) << 2);
++}
++
++bool XmaContext::DecodePacket(AVCodecContext* av_context,
++                                 const AVPacket* av_packet, AVFrame* av_frame) {
++  auto ret = avcodec_send_packet(av_context, av_packet);
++  if (ret < 0) {
++    char errbuf[AV_ERROR_MAX_STRING_SIZE];
++    av_strerror(ret, errbuf, sizeof(errbuf));
++    REXAPU_ERROR("XmaContext {}: Error sending packet for decoding: {} ({})", id(),
++           errbuf, ret);
++    return false;
++  }
++  ret = avcodec_receive_frame(av_context, av_frame);
++
++  if (ret == AVERROR(EAGAIN)) {
++    // Codec needs more input before producing output (e.g. first frame warmup).
++    return false;
++  }
++  if (ret < 0) {
++    char errbuf[AV_ERROR_MAX_STRING_SIZE];
++    av_strerror(ret, errbuf, sizeof(errbuf));
++    REXAPU_ERROR("XmaContext {}: Error during decoding: {} ({})", id(), errbuf, ret);
++    return false;
++  }
++  return true;
++}
++
++void XmaContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
++                                       const XMA_CONTEXT_DATA& initial_data,
++                                       uint8_t* context_ptr) {
++  XMA_CONTEXT_DATA fresh(context_ptr);
++
++  // DWORD 0: decoder owns loop_count, output_buffer_write_offset.
++  // Only clear valid flags the decoder actually consumed (was 1, now 0).
++  fresh.loop_count = data.loop_count;
++  fresh.output_buffer_write_offset = data.output_buffer_write_offset;
++  if (initial_data.input_buffer_0_valid && !data.input_buffer_0_valid) {
++    fresh.input_buffer_0_valid = 0;
++  }
++  if (initial_data.input_buffer_1_valid && !data.input_buffer_1_valid) {
++    fresh.input_buffer_1_valid = 0;
++  }
++
++  // DWORD 1: decoder conditionally clears output_buffer_valid, and clears the
++  // decode position's start subframe once it has skipped them
++  if (initial_data.output_buffer_valid && !data.output_buffer_valid) {
++    fresh.output_buffer_valid = 0;
++  }
++  if (initial_data.output_buffer_padding && !data.output_buffer_padding) {
++    fresh.output_buffer_padding = 0;
++  }
++
++  // DWORD 2: decoder owns input_buffer_read_offset, error_status
++  fresh.input_buffer_read_offset = data.input_buffer_read_offset;
++  fresh.error_status = data.error_status;
++
++  // DWORD 4: decoder owns current_buffer
++  fresh.current_buffer = data.current_buffer;
++
++  // DWORD 9: decoder owns output_buffer_read_offset (reset by ClearLocked)
++  fresh.output_buffer_read_offset = data.output_buffer_read_offset;
++
++  fresh.Store(context_ptr);
++  last_stored_read_offset_ = fresh.input_buffer_read_offset;
++}
++
++
+ void XmaContext::ConvertFrame(const uint8_t** samples, bool is_two_channel,
+                               uint8_t* output_buffer) {
+   // Loop through every sample, convert and drop it into the output array.
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
 index f83abae..ca78968 100644
 --- a/src/graphics/command_processor.cpp
@@ -2306,7 +3958,7 @@ index f83abae..ca78968 100644
            xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
        draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
-index 16d09fa..7cc2681 100644
+index 16d09fa..321b13d 100644
 --- a/src/graphics/d3d12/command_processor.cpp
 +++ b/src/graphics/d3d12/command_processor.cpp
 @@ -10,9 +10,17 @@
@@ -2335,7 +3987,27 @@ index 16d09fa..7cc2681 100644
  #include <rex/graphics/registers.h>
  #include <rex/graphics/util/draw.h>
  #include <rex/graphics/xenos.h>
-@@ -44,15 +53,583 @@ REXCVAR_DEFINE_BOOL(skip_depth_clear_transfers, true, "GPU/D3D12",
+@@ -33,6 +42,19 @@
+ #include <rex/memory/utils.h>
+ #include <rex/ui/d3d12/d3d12_presenter.h>
+ #include <rex/ui/d3d12/d3d12_util.h>
++#include <dxgi1_4.h>
++#include <rex/graphics/pipeline/texture/info.h>
++#include <intrin.h>
++#include <ctime>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <set>
++#include <tuple>
++#include <vector>
++#ifdef _MSC_VER
++#pragma comment(lib, "dxgi.lib")
++#endif
+ 
+ REXCVAR_DEFINE_BOOL(d3d12_bindless, true, "GPU/D3D12", "Use bindless resources where available")
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+@@ -44,15 +66,772 @@ REXCVAR_DEFINE_BOOL(skip_depth_clear_transfers, true, "GPU/D3D12",
                      "transfer to the rectangle's height")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  REXCVAR_DECLARE(bool, execute_unclipped_draw_vs_on_cpu);
@@ -2495,6 +4167,195 @@ index 16d09fa..7cc2681 100644
 +// EDRAM base), for a couple of frames.
 +uint32_t g_seq_draws = 0, g_seq_zdraws = 0, g_seq_frames_dumped = 0, g_seq_frame = UINT32_MAX;
 +bool g_seq_active = false;
++
++// F9 diagnostic report (fork): records one guest frame (textures, render targets) and
++// writes a small text file next to the game.
++struct DiagTexture {
++  uint32_t dwords[3] = {};  // fetch constant dwords 0 (pitch/tiled), 1 (format/base), 2 (size)
++  uint32_t dimension = 0, mips = 0, packed_mips = 0, swizzle = 0, num_format = 0;
++  uint32_t draws = 0;
++  uint32_t first_fetch_index = 0;
++  uint64_t first_ps = 0;
++  bool bound = true;
++  bool sampled = false;
++  int zero_percent = -1;
++  int distinct_blocks = -1;
++  uint32_t size_bytes = 0;
++  const char* format_name = "?";
++};
++bool g_diag_active = false;
++std::map<std::tuple<uint32_t, uint32_t, uint32_t>, DiagTexture> g_diag_textures;
++std::map<uint32_t, uint32_t> g_diag_color_infos;
++std::map<uint64_t, uint32_t> g_diag_pixel_shaders;
++uint32_t g_diag_draws = 0, g_diag_copies = 0, g_diag_unbound_draws = 0, g_diag_vertex_only = 0;
++
++std::string DiagCpuName() {
++  int regs[4];
++  char brand[49] = {};
++  __cpuid(regs, 0x80000000);
++  if (uint32_t(regs[0]) >= 0x80000004u) {
++    for (int i = 0; i < 3; ++i) {
++      __cpuid(regs, 0x80000002 + i);
++      std::memcpy(brand + i * 16, regs, 16);
++    }
++  }
++  std::string name(brand);
++  size_t b = name.find_first_not_of(' ');
++  size_t e = name.find_last_not_of(' ');
++  return b == std::string::npos ? "unknown" : name.substr(b, e - b + 1);
++}
++
++void DiagWriteReport(ID3D12Device* device, uint32_t frame) {
++  std::string out;
++  auto line = [&](const std::string& text) { out += text; out += "\n"; };
++  line("Fable III Recompiled - diagnostic report (F9)");
++  line("==============================================");
++  line("Frame: " + std::to_string(frame));
++  {
++    std::time_t now = std::time(nullptr);
++    char buf[64];
++    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
++    line(std::string("Time: ") + buf);
++  }
++  line("");
++  line("[System]");
++  line("CPU: " + DiagCpuName());
++  MEMORYSTATUSEX mem{};
++  mem.dwLength = sizeof(mem);
++  if (GlobalMemoryStatusEx(&mem)) {
++    line("RAM: " + std::to_string(mem.ullTotalPhys >> 20) + " MB total, " +
++         std::to_string(mem.ullAvailPhys >> 20) + " MB free");
++  }
++  line("");
++  line("[GPU]");
++  if (device) {
++    LUID luid = device->GetAdapterLuid();
++    IDXGIFactory4* factory = nullptr;
++    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
++      IDXGIAdapter1* adapter = nullptr;
++      if (SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
++        DXGI_ADAPTER_DESC1 desc;
++        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
++          char name[256] = {};
++          WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof(name), nullptr,
++                              nullptr);
++          line(std::string("Adapter: ") + name);
++          char ids[96];
++          std::snprintf(ids, sizeof(ids), "Vendor 0x%04X device 0x%04X revision %u", desc.VendorId,
++                        desc.DeviceId, desc.Revision);
++          line(ids);
++          line("Dedicated VRAM: " + std::to_string(desc.DedicatedVideoMemory >> 20) +
++               " MB, shared system memory: " + std::to_string(desc.SharedSystemMemory >> 20) +
++               " MB");
++        }
++        LARGE_INTEGER umd{};
++        if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
++          char drv[64];
++          std::snprintf(drv, sizeof(drv), "Driver (UMD) version: %u.%u.%u.%u",
++                        unsigned(HIWORD(umd.HighPart)), unsigned(LOWORD(umd.HighPart)),
++                        unsigned(HIWORD(umd.LowPart)), unsigned(LOWORD(umd.LowPart)));
++          line(drv);
++        }
++        IDXGIAdapter3* adapter3 = nullptr;
++        if (SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&adapter3)))) {
++          DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
++          if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) {
++            line("VRAM in use by the game: " + std::to_string(vi.CurrentUsage >> 20) +
++                 " MB of a budget of " + std::to_string(vi.Budget >> 20) + " MB");
++          }
++          adapter3->Release();
++        }
++        adapter->Release();
++      }
++      factory->Release();
++    }
++  }
++  line("");
++  line("[Settings]");
++  for (const char* name :
++       {"resolution_scale", "present_effect", "fullscreen", "vsync", "readback_resolve",
++        "readback_memexport", "readback_memexport_fast", "fable3_cull_test", "rtv_clamp_7e3",
++        "fable3_culling_sync_readback", "d3d12_edram_rov", "lightmap_stream_sync"}) {
++    std::string value = rex::cvar::GetFlagByName(name);
++    line(std::string(name) + " = " + (value.empty() ? "(default)" : value));
++  }
++  line("");
++  line("[Frame]");
++  line("Draws: " + std::to_string(g_diag_draws) + ", resolves/copies: " +
++       std::to_string(g_diag_copies));
++  line("Draws with at least one texture that has no host texture bound: " +
++       std::to_string(g_diag_unbound_draws));
++  line("Distinct pixel shaders: " + std::to_string(g_diag_pixel_shaders.size()));
++  line("Distinct textures sampled: " + std::to_string(g_diag_textures.size()));
++  line("");
++  line("[Render targets used by draws] (color_info raw, format, EDRAM base, draws)");
++  for (const auto& rt : g_diag_color_infos) {
++    char buf[96];
++    std::snprintf(buf, sizeof(buf), "0x%08X  format %u  base %u  %u draws", rt.first,
++                  (rt.first >> 16) & 0xF, rt.first & 0x7FF, rt.second);
++    line(buf);
++  }
++  line("");
++  line("[Textures sampled this frame]");
++  line("Columns: guest address, format, size WxH, dim (0=1D 1=2D 2=3D 3=cube), tiled, pitch,");
++  line("mips, num_format, swizzle, draws, size of the base level, zero% of its first 16 KB in guest memory (- = not sampled),");
++  line("flags (UNBOUND = no host texture, ZERO = memory is all zeros, FLAT = very few distinct blocks)");
++  std::vector<std::pair<uint32_t, const DiagTexture*>> order;
++  std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> keys;
++  for (const auto& entry : g_diag_textures) {
++    keys.push_back(entry.first);
++  }
++  uint32_t suspicious = 0;
++  for (const auto& key : keys) {
++    const DiagTexture& t = g_diag_textures[key];
++    uint32_t w1 = t.dwords[1], w2 = t.dwords[2], w0 = t.dwords[0];
++    uint32_t width, height;
++    if (t.dimension == 2) {
++      width = (w2 & 0x7FF) + 1;
++      height = ((w2 >> 11) & 0x7FF) + 1;
++    } else {
++      width = (w2 & 0x1FFF) + 1;
++      height = t.dimension == 0 ? 1 : ((w2 >> 13) & 0x1FFF) + 1;
++    }
++    std::string flags;
++    if (!t.bound) flags += " UNBOUND";
++    if (t.sampled && t.zero_percent == 100) flags += " ZERO";
++    if (t.sampled && t.distinct_blocks >= 0 && t.distinct_blocks <= 2 && t.zero_percent != 100)
++      flags += " FLAT";
++    if (!flags.empty()) ++suspicious;
++    char buf[320];
++    std::snprintf(buf, sizeof(buf),
++                  "0x%08X %-22s %5ux%-5u dim %u tiled %u pitch %3u mips %2u numfmt %u swz 0x%03X "
++                  "draws %4u bytes %8u zero %s%s",
++                  (w1 >> 12) << 12, t.format_name, width, height, t.dimension, (w0 >> 31) & 1,
++                  (w0 >> 22) & 0x1FF, t.mips, t.num_format, t.swizzle, t.draws,
++                  t.size_bytes,
++                  t.sampled ? (std::to_string(t.zero_percent) + "%").c_str() : "-", flags.c_str());
++    line(buf);
++  }
++  line("");
++  line("Suspicious textures (UNBOUND / ZERO / FLAT): " + std::to_string(suspicious));
++  line("");
++  line("[Pixel shaders] (hash, draws)");
++  for (const auto& ps : g_diag_pixel_shaders) {
++    char buf[64];
++    std::snprintf(buf, sizeof(buf), "%016llX  %u", (unsigned long long)ps.first, ps.second);
++    line(buf);
++  }
++
++  char exe[MAX_PATH] = {};
++  GetModuleFileNameA(nullptr, exe, MAX_PATH);
++  std::filesystem::path dir = std::filesystem::path(exe).parent_path();
++  std::time_t now = std::time(nullptr);
++  char stamp[32];
++  std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
++  std::filesystem::path path = dir / (std::string("fable_3_diag_") + stamp + ".txt");
++  std::ofstream file(path, std::ios::binary);
++  file << out;
++  file.close();
++  REXGPU_INFO("Diagnostic report written: {}", path.string());
++  MessageBeep(MB_ICONASTERISK);
++}
 +}  // namespace
 +
 +namespace {
@@ -2919,7 +4780,7 @@ index 16d09fa..7cc2681 100644
  REXCVAR_DEFINE_BOOL(d3d12_readback_resolve, false, "GPU/D3D12",
                      "Read render-to-texture results on the CPU")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -62,6 +639,18 @@ REXCVAR_DEFINE_BOOL(d3d12_submit_on_primary_buffer_end, true, "GPU/D3D12",
+@@ -62,6 +841,18 @@ REXCVAR_DEFINE_BOOL(d3d12_submit_on_primary_buffer_end, true, "GPU/D3D12",
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
  #include <rex/ui/color_grade.h>
@@ -2938,7 +4799,7 @@ index 16d09fa..7cc2681 100644
  
  namespace rex::graphics::d3d12 {
  
-@@ -165,6 +754,9 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
+@@ -165,6 +956,9 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
                                                      uint32_t title_id, bool blocking) {
    CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
    pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
@@ -2948,7 +4809,7 @@ index 16d09fa..7cc2681 100644
  }
  
  bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
-@@ -186,22 +778,9 @@ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffe
+@@ -186,22 +980,9 @@ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffe
      return true;
    }
  
@@ -2974,7 +4835,7 @@ index 16d09fa..7cc2681 100644
  
    bool is_end_via_z_pass =
        sample_counts->ZPass_A == kQueryFinished || sample_counts->ZPass_B == kQueryFinished;
-@@ -380,8 +959,8 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
+@@ -380,8 +1161,8 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
      parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
    }
  
@@ -2985,7 +4846,7 @@ index 16d09fa..7cc2681 100644
    {
      auto& parameter = parameters[kRootParameter_Bindful_SharedMemoryAndEdram];
      parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-@@ -401,14 +980,24 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
+@@ -401,14 +1182,24 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
          UINT(DxbcShaderTranslator::UAVRegister::kSharedMemory);
      shared_memory_and_edram_ranges[1].RegisterSpace = 0;
      shared_memory_and_edram_ranges[1].OffsetInDescriptorsFromTableStart = 1;
@@ -3015,7 +4876,7 @@ index 16d09fa..7cc2681 100644
      }
    }
  
-@@ -892,6 +1481,52 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -892,6 +1683,52 @@ bool D3D12CommandProcessor::SetupContext() {
      REXGPU_ERROR("Failed to create the submission fence");
      return false;
    }
@@ -3068,7 +4929,7 @@ index 16d09fa..7cc2681 100644
    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
                                   IID_PPV_ARGS(&queue_operations_since_submission_fence_)))) {
      REXGPU_ERROR(
-@@ -1118,7 +1753,7 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1118,7 +1955,7 @@ bool D3D12CommandProcessor::SetupContext() {
        root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
      }
      // View heap.
@@ -3077,7 +4938,7 @@ index 16d09fa..7cc2681 100644
      {
        auto& parameter = root_parameters_bindless[kRootParameter_Bindless_ViewHeap];
        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-@@ -1137,6 +1772,20 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1137,6 +1974,20 @@ bool D3D12CommandProcessor::SetupContext() {
          range.RegisterSpace = 0;
          range.OffsetInDescriptorsFromTableStart = UINT(SystemBindlessView::kEdramR32UintUAV);
        }
@@ -3098,7 +4959,7 @@ index 16d09fa..7cc2681 100644
        // Used UAV and SRV ranges must not overlap on Nvidia Fermi, so textures
        // have OffsetInDescriptorsFromTableStart after all static descriptors of
        // other types.
-@@ -1645,42 +2294,7 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1645,42 +2496,7 @@ bool D3D12CommandProcessor::SetupContext() {
              view_bindless_heap_cpu_start_,
              uint32_t(SystemBindlessView::kSharedMemoryR32G32B32A32UintUAV)),
          4);
@@ -3142,7 +5003,7 @@ index 16d09fa..7cc2681 100644
      // kGammaRampTableSRV.
      WriteGammaRampSRV(
          false, provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
-@@ -1693,14 +2307,287 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1693,14 +2509,287 @@ bool D3D12CommandProcessor::SetupContext() {
  
    occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
  
@@ -3430,7 +5291,7 @@ index 16d09fa..7cc2681 100644
    InvalidateAllVertexBufferResidency();
    ShutdownOcclusionQueryResources();
  
-@@ -1971,6 +2858,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+@@ -1971,6 +3060,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
    SCOPE_profile_cpu_f("gpu");
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
@@ -3438,7 +5299,7 @@ index 16d09fa..7cc2681 100644
  
    if (!graphics_system_)
      return;
-@@ -1985,6 +2873,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+@@ -1985,6 +3075,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
      REXGPU_ERROR("IssueSwap: BeginSubmission failed");
      return;
    }
@@ -3446,7 +5307,7 @@ index 16d09fa..7cc2681 100644
  
    // Obtain the actual swap source texture size (resolution-scaled if it's a
    // resolve destination, or not otherwise).
-@@ -2369,6 +3258,35 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+@@ -2369,6 +3460,35 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
    // End the frame even if did not present for any reason (the image refresher
    // was not called), to prevent leaking per-frame resources.
    EndSubmission(true);
@@ -3482,7 +5343,7 @@ index 16d09fa..7cc2681 100644
  }
  
  void D3D12CommandProcessor::OnPrimaryBufferEnd() {
-@@ -2429,12 +3347,154 @@ bool IsDepthClearRectangle(const RegisterFile& regs, const memory::Memory& memor
+@@ -2429,12 +3549,154 @@ bool IsDepthClearRectangle(const RegisterFile& regs, const memory::Memory& memor
  
  }  // namespace
  
@@ -3637,7 +5498,7 @@ index 16d09fa..7cc2681 100644
  
    ID3D12Device* device = GetD3D12Provider().GetDevice();
    const RegisterFile& regs = *register_file_;
-@@ -2454,6 +3514,126 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2454,6 +3716,126 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      return false;
    }
    pipeline_cache_->AnalyzeShaderUcode(*vertex_shader);
@@ -3764,7 +5625,7 @@ index 16d09fa..7cc2681 100644
    // These memexport shaders only read data the CPU wrote, so the CPU can give the
    // guest their output directly. The draw still runs, only the wait to read the
    // result back is skipped.
-@@ -2467,7 +3647,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2467,7 +3849,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
                                    written_length)) ||
          (vs_hash == kFable2SkinningShader && REXCVAR_GET(skinning_cpu) &&
           ComputeFable2Skinning(*register_file_, *memory_, *vertex_shader, nullptr, written_start,
@@ -3775,7 +5636,7 @@ index 16d09fa..7cc2681 100644
    }
    bool memexport_used_vertex = vertex_shader->memexport_eM_written() != 0;
  
-@@ -2477,6 +3659,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2477,6 +3861,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    if (surface_pitch_is_zero && is_rasterization_done) {
      // Doesn't actually draw.
      // Unlikely that zero would even really be legal though.
@@ -3783,7 +5644,7 @@ index 16d09fa..7cc2681 100644
      return true;
    }
    D3D12Shader* pixel_shader = nullptr;
-@@ -2497,6 +3680,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2497,6 +3882,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      // cache.
      if (!memexport_used_vertex) {
        // This draw has no effect.
@@ -3791,7 +5652,7 @@ index 16d09fa..7cc2681 100644
        return true;
      }
    }
-@@ -2506,6 +3690,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2506,6 +3892,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    if (!BeginSubmission(true)) {
      return false;
    }
@@ -3799,7 +5660,7 @@ index 16d09fa..7cc2681 100644
  
    // Process primitives.
    PrimitiveProcessor::ProcessingResult primitive_processing_result;
-@@ -2514,6 +3699,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2514,6 +3901,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    }
    if (!primitive_processing_result.host_draw_vertex_count) {
      // Nothing to draw.
@@ -3807,7 +5668,7 @@ index 16d09fa..7cc2681 100644
      return true;
    }
  
-@@ -2530,6 +3716,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2530,6 +3918,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    DxbcShaderTranslator::Modification vertex_shader_modification =
        pipeline_cache_->GetCurrentVertexShaderModification(
            *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask);
@@ -3822,7 +5683,7 @@ index 16d09fa..7cc2681 100644
    DxbcShaderTranslator::Modification pixel_shader_modification =
        pixel_shader
            ? pipeline_cache_->GetCurrentPixelShaderModification(
-@@ -2543,10 +3737,51 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2543,10 +3939,51 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    render_target_cache_->SetDepthOverwrittenByNextUpdate(
        REXCVAR_GET(skip_depth_clear_transfers) && REXCVAR_GET(execute_unclipped_draw_vs_on_cpu) &&
        IsDepthClearRectangle(regs, *memory_, *vertex_shader));
@@ -3876,7 +5737,7 @@ index 16d09fa..7cc2681 100644
  
    // Create the pipeline (for this, need the actually used render target formats
    // from the render target cache), translating the shaders - doing this now to
-@@ -2571,10 +3806,15 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2571,10 +4008,15 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    }
    void* pipeline_handle;
    ID3D12RootSignature* root_signature;
@@ -3896,7 +5757,7 @@ index 16d09fa..7cc2681 100644
      return false;
    }
    if (REXCVAR_GET(async_shader_compilation) &&
-@@ -2582,10 +3822,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2582,10 +4024,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      // Skipping the draw leaves objects missing for that frame and corrupts any
      // texture rendered by the skipped pass, so wait for the pipeline instead.
      // Only the first use of a pipeline can stall, as without async compilation.
@@ -3909,7 +5770,7 @@ index 16d09fa..7cc2681 100644
        return true;
      }
    }
-@@ -2594,7 +3836,74 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2594,7 +4038,146 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    uint32_t used_texture_mask =
        vertex_shader->GetUsedTextureMaskAfterTranslation() |
        (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
@@ -3918,6 +5779,78 @@ index 16d09fa..7cc2681 100644
 +  {
 +    PerfScope perf_tex(rexperf_tex_us, REXCVAR_GET(perf_cp_detail));
 +    texture_cache_->RequestTextures(used_texture_mask);
++  }
++  if (g_diag_active) {
++    ++g_diag_draws;
++    ++g_diag_color_infos[regs.Get<reg::RB_COLOR_INFO>().value];
++    uint64_t ps_hash = pixel_shader ? pixel_shader->ucode_data_hash() : 0;
++    ++g_diag_pixel_shaders[ps_hash];
++    bool any_unbound = false;
++    uint32_t bits = used_texture_mask, j;
++    while (rex::bit_scan_forward(bits, &j)) {
++      bits &= ~(uint32_t(1) << j);
++      xenos::xe_gpu_texture_fetch_t f = regs.GetTextureFetch(j);
++      uint32_t w[6];
++      std::memcpy(w, &f, sizeof(w));
++      DiagTexture& t = g_diag_textures[std::make_tuple(w[0] & 0xFFC00000u, w[1], w[2])];
++      if (t.draws == 0) {
++        t.dwords[0] = w[0];
++        t.dwords[1] = w[1];
++        t.dwords[2] = w[2];
++        t.dimension = (w[5] >> 9) & 3;
++        t.mips = ((w[4] >> 6) & 0xF) + 1;
++        t.packed_mips = (w[5] >> 11) & 1;
++        t.swizzle = (w[3] >> 1) & 0xFFF;
++        t.num_format = w[3] & 1;
++        t.first_fetch_index = j;
++        t.first_ps = ps_hash;
++        // Look at the first 16 KB of the guest texture memory: all zeros means the CPU never
++        // filled it (black texture); very few distinct 8-byte blocks means flat data.
++        uint32_t address = ((w[1] >> 12) << 12) & 0x1FFFFFFF;
++        const rex::graphics::FormatInfo* fi = rex::graphics::FormatInfo::Get(w[1] & 0x3F);
++        uint32_t tw, th;
++        if (t.dimension == 2) {
++          tw = (w[2] & 0x7FF) + 1;
++          th = ((w[2] >> 11) & 0x7FF) + 1;
++        } else {
++          tw = (w[2] & 0x1FFF) + 1;
++          th = t.dimension == 0 ? 1 : ((w[2] >> 13) & 0x1FFF) + 1;
++        }
++        if (fi) {
++          t.format_name = fi->name;
++          if ((w[0] >> 31) & 1) {  // tiled: padded to 32x32 blocks
++            tw = (tw + 31) & ~31u;
++            th = (th + 31) & ~31u;
++          }
++          uint32_t bw = (tw + fi->block_width - 1) / fi->block_width;
++          uint32_t bh = (th + fi->block_height - 1) / fi->block_height;
++          t.size_bytes = bw * bh * fi->bytes_per_block();
++        }
++        // Only the base level's own bytes, so the next texture in memory is not counted.
++        uint32_t sample_bytes = std::min<uint32_t>(16384, t.size_bytes & ~7u);
++        const uint8_t* data =
++            (memory_ && sample_bytes >= 64) ? memory_->TranslatePhysical<const uint8_t*>(address) : nullptr;
++        if (data) {
++          uint32_t zeros = 0;
++          std::set<uint64_t> distinct;
++          for (uint32_t i = 0; i < sample_bytes; i += 8) {
++            uint64_t v;
++            std::memcpy(&v, data + i, 8);
++            if (v == 0) zeros += 8;
++            if (distinct.size() < 8) distinct.insert(v);
++          }
++          t.sampled = true;
++          t.zero_percent = int(zeros * 100 / sample_bytes);
++          t.distinct_blocks = int(distinct.size());
++        }
++      }
++      ++t.draws;
++      if (!texture_cache_->IsActiveTextureBound(j)) {
++        t.bound = false;
++        any_unbound = true;
++      }
++    }
++    if (any_unbound) ++g_diag_unbound_draws;
 +  }
 +  if (pixel_shader && BloomDiagActive(stat_frame_)) {
 +    if (bloom_diag_draws.size() >= 12) {
@@ -3985,7 +5918,7 @@ index 16d09fa..7cc2681 100644
  
    // Bind the pipeline after configuring it and doing everything that may bind
    // other pipelines.
-@@ -2609,7 +3918,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2609,7 +4192,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    uint32_t draw_resolution_scale_y = texture_cache_->draw_resolution_scale_y();
  
    bool convert_z_to_float24 =
@@ -3994,7 +5927,7 @@ index 16d09fa..7cc2681 100644
    bool ps_writes_depth = pixel_shader && pixel_shader->writes_depth();
  
    // Build a cache key from all viewport-affecting state to skip redundant
-@@ -2649,6 +3958,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2649,6 +4232,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    // Update viewport, scissor, blend factor and stencil reference.
    UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control);
  
@@ -4002,7 +5935,7 @@ index 16d09fa..7cc2681 100644
    // Update system constants before uploading them.
    // TODO(Triang3l): With ROV, pass the disabled render target mask for safety.
    UpdateSystemConstantValues(memexport_used, primitive_polygonal,
-@@ -2657,7 +3967,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2657,7 +4241,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
                               used_texture_mask, normalized_depth_control, normalized_color_mask);
  
    // Update constant buffers, descriptors and root parameters.
@@ -4016,7 +5949,7 @@ index 16d09fa..7cc2681 100644
      return false;
    }
    // Must not call anything that can change the descriptor heap from now on!
-@@ -2731,6 +4046,73 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2731,6 +4320,73 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
        return false;
      }
    }
@@ -4090,7 +6023,7 @@ index 16d09fa..7cc2681 100644
    if (memexport_used && memexport_ranges_.empty()) {
      if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
        REXGPU_ERROR(
-@@ -2804,6 +4186,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2804,6 +4460,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    SetPrimitiveTopology(primitive_topology);
    // Must not call anything that may change the primitive topology from now on!
  
@@ -4103,7 +6036,7 @@ index 16d09fa..7cc2681 100644
    // Draw.
    if (primitive_processing_result.index_buffer_type ==
        PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
-@@ -2815,6 +4203,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2815,6 +4477,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      SubmitBarriers();
      PROFILE_DRAW_CALL();
      PROFILE_VERTICES(primitive_processing_result.host_draw_vertex_count);
@@ -4111,7 +6044,7 @@ index 16d09fa..7cc2681 100644
      deferred_command_list_.D3DDrawInstanced(primitive_processing_result.host_draw_vertex_count, 1,
                                              0, 0);
    } else {
-@@ -2874,6 +4263,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2874,6 +4537,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      SubmitBarriers();
      PROFILE_DRAW_CALL();
      PROFILE_VERTICES(primitive_processing_result.host_draw_vertex_count);
@@ -4119,7 +6052,7 @@ index 16d09fa..7cc2681 100644
      deferred_command_list_.D3DDrawIndexedInstanced(
          primitive_processing_result.host_draw_vertex_count, 1, 0, 0, 0);
      if (scratch_index_buffer != nullptr) {
-@@ -2898,18 +4288,70 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2898,18 +4562,70 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
        // be unknown. Keep invalidation conservative in this case.
        shared_memory_->RangeWrittenByGpu(0, SharedMemory::kBufferSize);
      }
@@ -4192,7 +6125,7 @@ index 16d09fa..7cc2681 100644
          }
        }
      }
-@@ -2918,12 +4360,212 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2918,12 +4634,212 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    return true;
  }
  
@@ -4407,7 +6340,7 @@ index 16d09fa..7cc2681 100644
    if (!readback_buffer) {
      return true;
    }
-@@ -2931,7 +4573,7 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
+@@ -2931,7 +4847,7 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
    shared_memory_->UseAsCopySource();
    SubmitBarriers();
    ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
@@ -4416,7 +6349,7 @@ index 16d09fa..7cc2681 100644
    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
      deferred_command_list_.D3DCopyBufferRegion(
          readback_buffer, readback_buffer_offset, shared_memory_buffer,
-@@ -2939,23 +4581,81 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
+@@ -2939,23 +4855,81 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_s
      readback_buffer_offset += memexport_range.size_bytes;
    }
  
@@ -4504,7 +6437,11 @@ index 16d09fa..7cc2681 100644
    }
  
    D3D12_RANGE readback_write_range = {};
-@@ -3073,15 +4773,119 @@ bool D3D12CommandProcessor::IssueCopy() {
+@@ -3070,18 +5044,123 @@ bool D3D12CommandProcessor::IssueDraw_MemexportReadbackFastPath(uint32_t total_s
+ }
+ 
+ bool D3D12CommandProcessor::IssueCopy() {
++  if (g_diag_active) ++g_diag_copies;
  #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -4628,7 +6565,7 @@ index 16d09fa..7cc2681 100644
    }
    return IssueCopy_ReadbackResolvePath();
  }
-@@ -3092,6 +4896,9 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -3092,6 +5171,9 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
                                       written_length)) {
      return false;
    }
@@ -4638,7 +6575,7 @@ index 16d09fa..7cc2681 100644
  
    if (!written_length) {
      return true;
-@@ -3270,8 +5077,18 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -3270,8 +5352,18 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
    }
  
    ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
@@ -4658,7 +6595,7 @@ index 16d09fa..7cc2681 100644
    uint32_t read_index = write_index;
    if (use_delayed_sync) {
      read_index = 1 - write_index;
-@@ -3295,6 +5112,17 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -3295,6 +5387,17 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
      uint8_t* destination = memory_->TranslatePhysical(written_address);
      if (destination) {
        std::memcpy(destination, static_cast<uint8_t*>(rb.mapped_data[read_index]), written_length);
@@ -4676,7 +6613,7 @@ index 16d09fa..7cc2681 100644
      }
    }
  
-@@ -3349,6 +5177,51 @@ void D3D12CommandProcessor::CheckSubmissionFence(uint64_t await_submission) {
+@@ -3349,6 +5452,51 @@ void D3D12CommandProcessor::CheckSubmissionFence(uint64_t await_submission) {
      return;
    }
  
@@ -4728,11 +6665,24 @@ index 16d09fa..7cc2681 100644
    // Reclaim command allocators.
    while (command_allocator_submitted_first_) {
      if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {
-@@ -3535,6 +5408,22 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3535,6 +5683,35 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
  
    if (is_opening_frame) {
      frame_open_ = true;
 +#ifdef _WIN32
++    // ReXGlue fork: F9 records the next guest frame into a diagnostic report file.
++    {
++      static bool f9_was_down = false;
++      bool f9_down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
++      if (f9_down && !f9_was_down && !g_diag_active) {
++        g_diag_textures.clear();
++        g_diag_color_infos.clear();
++        g_diag_pixel_shaders.clear();
++        g_diag_draws = g_diag_copies = g_diag_unbound_draws = 0;
++        g_diag_active = true;
++      }
++      f9_was_down = f9_down;
++    }
 +    // ReXGlue fork: F11 captures renderdoc_capture_burst consecutive guest frames.
 +    static int32_t capture_burst_left = 0;
 +    bool f11_down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
@@ -4751,7 +6701,7 @@ index 16d09fa..7cc2681 100644
  
      // Reset bindings that depend on the data stored in the pools.
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
-@@ -3575,6 +5464,62 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3575,6 +5752,62 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -4814,7 +6764,7 @@ index 16d09fa..7cc2681 100644
  bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
    const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
  
-@@ -3596,6 +5541,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+@@ -3596,6 +5829,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
    }
  
    bool is_closing_frame = is_swap && frame_open_;
@@ -4822,7 +6772,7 @@ index 16d09fa..7cc2681 100644
  
    if (is_closing_frame) {
      texture_cache_->EndFrame();
-@@ -3629,7 +5575,37 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+@@ -3629,7 +5863,37 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
          command_allocator_writable_first_->command_allocator;
      command_allocator->Reset();
      command_list_->Reset(command_allocator, nullptr);
@@ -4861,10 +6811,15 @@ index 16d09fa..7cc2681 100644
      command_list_->Close();
      ID3D12CommandList* execute_command_lists[] = {command_list_};
      direct_queue->ExecuteCommandLists(1, execute_command_lists);
-@@ -3697,6 +5673,14 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+@@ -3697,6 +5961,19 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
      }
    }
  
++  if (g_diag_active && is_closing_frame && g_diag_draws > 0) {
++    g_diag_active = false;
++    DiagWriteReport(GetD3D12Provider().GetDevice(), uint32_t(frame_current_));
++  }
++
 +  if (end_guest_frame_capture) {
 +    if (const RENDERDOC_API_1_0_0* rdoc = GuestFrameCaptureApi()) {
 +      rdoc->EndFrameCapture(nullptr, nullptr);
@@ -4876,7 +6831,7 @@ index 16d09fa..7cc2681 100644
    return true;
  }
  
-@@ -3897,13 +5881,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -3897,13 +6174,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
                                                     : xenos::CompareFunction::kAlways;
    flags |= uint32_t(alpha_test_function) << DxbcShaderTranslator::kSysFlag_AlphaPassIfLess_Shift;
    // Gamma writing.
@@ -4901,7 +6856,7 @@ index 16d09fa..7cc2681 100644
    if (edram_rov_used && depth_stencil_enabled) {
      flags |= DxbcShaderTranslator::kSysFlag_ROVDepthStencil;
      if (normalized_depth_control.z_enable) {
-@@ -3986,6 +5980,15 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -3986,6 +6273,15 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
    }
  
@@ -4917,7 +6872,7 @@ index 16d09fa..7cc2681 100644
    // Point size.
    if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
      auto pa_su_point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
-@@ -4034,6 +6037,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4034,6 +6330,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      uint32_t texture_signs_mask = uint32_t(0b11111111) << texture_signs_shift;
      dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
      texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
@@ -4929,7 +6884,7 @@ index 16d09fa..7cc2681 100644
      textures_resolution_scaled |=
          uint32_t(texture_cache_->IsActiveTextureResolutionScaled(texture_index)) << texture_index;
    }
-@@ -4079,17 +6087,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4079,17 +6380,23 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      reg::RB_COLOR_INFO color_info = color_infos[i];
      // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
      int32_t color_exp_bias = color_info.color_exp_bias;
@@ -4958,7 +6913,7 @@ index 16d09fa..7cc2681 100644
      dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
      system_constants_.color_exp_bias[i] = color_exp_bias_scale;
      if (edram_rov_used) {
-@@ -4117,6 +6131,13 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4117,6 +6424,13 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
      }
    }
  
@@ -4972,7 +6927,7 @@ index 16d09fa..7cc2681 100644
    if (edram_rov_used) {
      uint32_t depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
      dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
-@@ -4687,8 +6708,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4687,8 +7001,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        view_count_partial_update += texture_count_pixel;
      }
      // Shared memory SRV and null UAV + null SRV and shared memory UAV +
@@ -4983,7 +6938,7 @@ index 16d09fa..7cc2681 100644
      if (edram_rov_used) {
        // + EDRAM UAV in two tables (with the shared memory SRV and with the
        // shared memory UAV).
-@@ -4741,12 +6762,16 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4741,12 +7055,16 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        ui::d3d12::util::CreateBufferRawUAV(device, view_cpu_handle, nullptr, 0);
        view_cpu_handle.ptr += descriptor_size_view;
        view_gpu_handle.ptr += descriptor_size_view;
@@ -5001,7 +6956,7 @@ index 16d09fa..7cc2681 100644
        gpu_handle_shared_memory_uav_and_edram_ = view_gpu_handle;
        ui::d3d12::util::CreateBufferRawSRV(device, view_cpu_handle, nullptr, 0);
        view_cpu_handle.ptr += descriptor_size_view;
-@@ -4754,6 +6779,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
+@@ -4754,6 +7072,9 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
        shared_memory_->WriteRawUAVDescriptor(view_cpu_handle);
        view_cpu_handle.ptr += descriptor_size_view;
        view_gpu_handle.ptr += descriptor_size_view;
@@ -5011,7 +6966,7 @@ index 16d09fa..7cc2681 100644
        if (edram_rov_used) {
          render_target_cache_->WriteEdramUintPow2UAVDescriptor(view_cpu_handle, 2);
          view_cpu_handle.ptr += descriptor_size_view;
-@@ -4980,6 +7008,133 @@ void D3D12CommandProcessor::EvictOldReadbackBuffers(
+@@ -4980,6 +7301,133 @@ void D3D12CommandProcessor::EvictOldReadbackBuffers(
    }
  }
  
@@ -128924,7 +130879,7 @@ index 011052e..05ccc7f 100644
        D3D12_CPU_DESCRIPTOR_HANDLE view_heap_cpu_start =
 diff --git a/src/ui/overlay/video_menu.cpp b/src/ui/overlay/video_menu.cpp
 new file mode 100644
-index 0000000..3ec2b95
+index 0000000..c803b02
 --- /dev/null
 +++ b/src/ui/overlay/video_menu.cpp
 @@ -0,0 +1,640 @@
@@ -128962,7 +130917,7 @@ index 0000000..3ec2b95
 +#endif
 +
 +REXCVAR_DEFINE_BOOL(show_fps_overlay, false, "UI",
-+                    "Show the FPS counter in the top right corner (video menu: Mostrar FPS)")
++                    "Show the FPS counter in the top right corner (video menu: Show FPS)")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +REXCVAR_DEFINE_INT32(restart_wait_pid, 0, "UI",
 +                     "Internal (video menu restart): wait for this process to exit first");
@@ -129298,14 +131253,14 @@ index 0000000..3ec2b95
 +  }
 +  std::ofstream out(config_path_, std::ios::binary | std::ios::trunc);
 +  if (!out) {
-+    status_ = "Não foi possível salvar em " + config_path_.filename().string();
++    status_ = "Could not save to " + config_path_.filename().string();
 +    REXLOG_ERROR("VideoMenu: failed to write {}", config_path_.string());
 +    return;
 +  }
 +  for (const auto& line : lines) {
 +    out << line << (crlf ? "\r\n" : "\n");
 +  }
-+  status_ = "Salvo em " + config_path_.filename().string();
++  status_ = "Saved to " + config_path_.filename().string();
 +}
 +
 +void VideoMenuDialog::OnDraw(ImGuiIO& io) {
@@ -129363,7 +131318,7 @@ index 0000000..3ec2b95
 +  }
 +  // Caption over the game side.
 +  {
-+    const char* caption = "Tela cheia e filtro mudam na hora";
++    const char* caption = "Fullscreen and image filter apply instantly";
 +    float note_size = FontSize(g_fonts.note, kSmallSize);
 +    ImVec2 cs = TextSize(g_fonts.note, note_size, caption);
 +    DrawText(dl, g_fonts.note, note_size, ImVec2(screen.x - cs.x - S(36.0f), screen.y - cs.y - S(34.0f)),
@@ -129379,8 +131334,8 @@ index 0000000..3ec2b95
 +    ImVec2 ts = TextSize(g_fonts.title, title, "FABLE III");
 +    float eyebrow = FontSize(g_fonts.eyebrow, kEyebrowSize);
 +    DrawText(dl, g_fonts.eyebrow, eyebrow - S(2.0f), ImVec2(pos.x + S(48.0f) + ts.x, pos.y + S(9.0f)), kMuted,
-+             Spaced("VÍDEO").c_str());
-+    const char* hint = "F2  ·  fechar";
++             Spaced("VIDEO").c_str());
++    const char* hint = "F2  ·  close";
 +    float note_size = FontSize(g_fonts.note, kSmallSize);
 +    ImVec2 hs = TextSize(g_fonts.note, note_size, hint);
 +    DrawText(dl, g_fonts.note, note_size, ImVec2(pos.x + S(kContentWidth) - hs.x, pos.y + S(9.0f)), kFooter, hint);
@@ -129392,16 +131347,16 @@ index 0000000..3ec2b95
 +  }
 +
 +  // ---- Display ---------------------------------------------------------------
-+  Eyebrow("TELA");
++  Eyebrow("DISPLAY");
 +  bool fullscreen = CvarBool("fullscreen");
-+  if (Switch("##fullscreen", "Tela cheia", "Desligado, o jogo roda numa janela.", &fullscreen)) {
++  if (Switch("##fullscreen", "Fullscreen", "When off, the game runs in a window.", &fullscreen)) {
 +    const char* value = fullscreen ? "true" : "false";
 +    rex::cvar::SetFlagByName("fullscreen", value);
 +    SaveKey("fullscreen", value);
 +  }
 +
 +  bool show_fps = CvarBool("show_fps_overlay");
-+  if (Switch("##showfps", "Mostrar FPS", "Contador no canto superior direito, também em tela cheia.",
++  if (Switch("##showfps", "Show FPS", "Counter in the top right corner, also in fullscreen.",
 +             &show_fps)) {
 +    const char* value = show_fps ? "true" : "false";
 +    rex::cvar::SetFlagByName("show_fps_overlay", value);
@@ -129410,7 +131365,7 @@ index 0000000..3ec2b95
 +
 +  // ---- Output filter (applied to the next frame) -------------------------------
 +  Divider();
-+  Eyebrow("FILTRO DE IMAGEM");
++  Eyebrow("IMAGE FILTER");
 +  std::string effect = rex::cvar::GetFlagByName("present_effect");
 +  if (effect == "fsr2" || effect == "fsr3") {
 +    effect = "fsr";
@@ -129421,10 +131376,10 @@ index 0000000..3ec2b95
 +    const char* description;
 +  };
 +  static const EffectOption kEffects[] = {
-+      {"bilinear", "Suave", "Bilinear: a imagem é só esticada até a tela, sem nitidez extra."},
-+      {"cas", "Nítido", "AMD CAS: realça os contornos e as texturas ao ajustar a imagem à tela."},
-+      {"fsr", "FSR 1", "AMD FSR 1: amplia preservando as bordas e depois aplica nitidez. "
-+                       "Só amplia quando a tela é maior que a resolução interna."},
++      {"bilinear", "Smooth", "Bilinear: the image is just stretched to the screen, no extra sharpness."},
++      {"cas", "Sharp", "AMD CAS: enhances edges and textures when fitting the image to the screen."},
++      {"fsr", "FSR 1", "AMD FSR 1: upscales while preserving edges, then sharpens. "
++                       "Only upscales when the screen is larger than the internal resolution."},
 +  };
 +  const EffectOption* current = &kEffects[0];
 +  for (const auto& option : kEffects) {
@@ -129447,7 +131402,7 @@ index 0000000..3ec2b95
 +    bool released = false;
 +    if (effect == "cas") {
 +      float sharpness = float(CvarDouble("present_cas_additional_sharpness", 0.0));
-+      if (GoldSlider("##cas_sharpness", "Nitidez", &sharpness, &released)) {
++      if (GoldSlider("##cas_sharpness", "Sharpness", &sharpness, &released)) {
 +        rex::cvar::SetFlagByName("present_cas_additional_sharpness", FormatDouble(sharpness));
 +      }
 +      if (released) {
@@ -129457,7 +131412,7 @@ index 0000000..3ec2b95
 +    } else {
 +      // present_fsr_sharpness_reduction is in stops (0 = sharpest, 2 = softest).
 +      float sharpness = 1.0f - float(CvarDouble("present_fsr_sharpness_reduction", 0.2)) / 2.0f;
-+      if (GoldSlider("##fsr_sharpness", "Nitidez", &sharpness, &released)) {
++      if (GoldSlider("##fsr_sharpness", "Sharpness", &sharpness, &released)) {
 +        rex::cvar::SetFlagByName("present_fsr_sharpness_reduction",
 +                                 FormatDouble((1.0f - sharpness) * 2.0f));
 +      }
@@ -129470,7 +131425,7 @@ index 0000000..3ec2b95
 +
 +  // ---- Internal resolution (next start) --------------------------------------
 +  Divider();
-+  Eyebrow("RESOLUÇÃO INTERNA");
++  Eyebrow("INTERNAL RESOLUTION");
 +  static const char* kScaleLabels[] = {"720p", "1440p", "2160p"};
 +  int running_scale =
 +      std::clamp(std::atoi(rex::cvar::GetFlagByName("resolution_scale").c_str()), 1, 3);
@@ -129489,37 +131444,37 @@ index 0000000..3ec2b95
 +  EndChips();
 +  ImGui::Dummy(ImVec2(0, S(2.0f)));
 +  Description(
-+      "O jogo desenha nessa resolução e a imagem é ajustada à sua tela. Acima da resolução "
-+      "da tela (ex.: 1440p numa tela 1080p) vira supersampling: mais nítido, mais pesado. "
-+      "Vale a partir do próximo início do jogo.");
++      "The game renders at this resolution and the image is fitted to your screen. Above "
++      "the screen resolution (e.g. 1440p on a 1080p screen) it becomes supersampling: "
++      "sharper, but heavier. Takes effect the next time the game starts.");
 +  if (pending_scale_ != running_scale) {
 +    ImGui::Dummy(ImVec2(0, S(6.0f)));
-+    std::string note = std::string("Agora em ") + kScaleLabels[running_scale - 1] + ", " +
-+                       kScaleLabels[pending_scale_ - 1] + " ao reiniciar.";
++    std::string note = std::string("Now at ") + kScaleLabels[running_scale - 1] + ", " +
++                       kScaleLabels[pending_scale_ - 1] + " after restart.";
 +    Description(note.c_str(), kParchment);
 +    ImGui::Dummy(ImVec2(0, S(4.0f)));
 +    if (!restart_confirm_) {
-+      if (Chip("Reiniciar agora", false)) {
++      if (Chip("Restart now", false)) {
 +        restart_confirm_ = true;
 +      }
 +    } else {
-+      if (Chip("Confirmar reinício", false)) {
++      if (Chip("Confirm restart", false)) {
 +        RestartGame();
 +      }
-+      if (Chip("Cancelar", false)) {
++      if (Chip("Cancel", false)) {
 +        restart_confirm_ = false;
 +      }
 +    }
 +    EndChips();
 +    if (restart_confirm_) {
 +      ImGui::Dummy(ImVec2(0, S(2.0f)));
-+      Description("O progresso desde o último save será perdido.", kGoldDeep);
++      Description("Progress since the last save will be lost.", kGoldDeep);
 +    }
 +  }
 +
 +  // ---- Footer ------------------------------------------------------------------
 +  ImGui::Dummy(ImVec2(0, S(14.0f)));
-+  Description(status_.empty() ? "As mudanças são salvas automaticamente." : status_.c_str(), kFooter);
++  Description(status_.empty() ? "Changes are saved automatically." : status_.c_str(), kFooter);
 +  ImGui::End();
 +}
 +
