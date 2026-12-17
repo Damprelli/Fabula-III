@@ -1961,7 +1961,7 @@ static void EvDepthGrid(unsigned n, uint32_t dbase, ID3D11Texture2D* tex) {
   context->CopyResource(st.Get(), tex);
   D3D11_MAPPED_SUBRESOURCE m; if (FAILED(context->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
   constexpr uint32_t GW = 128, GH = 72; std::vector<uint32_t> g(GW * GH);
-  for (uint32_t y = 0; y < GH; ++y) for (uint32_t x = 0; x < GW; ++x) memcpy(&g[y * GW + x], (const uint8_t*)m.pData + (y * 10 + 5) * m.RowPitch + (x * 10 + 5) * 4, 4);
+  for (uint32_t y = 0; y < GH; ++y) for (uint32_t x = 0; x < GW; ++x) memcpy(&g[y * GW + x], (const uint8_t*)m.pData + (size_t)((y * 10 + 5) * d.Height / 720) * m.RowPitch + (size_t)((x * 10 + 5) * d.Width / 1280) * 4, 4);
   context->Unmap(st.Get(), 0);
   auto& lg = last[dbase]; if (lg == g) return; lg = g;
   std::ofstream f(ev_dir / "depth_grid.bin", std::ios::binary | std::ios::app); uint32_t hd[4] = {n, dbase, GW, GH};
@@ -1973,7 +1973,7 @@ static void WriteBmp(const std::filesystem::path& path, const std::vector<uint8_
   memcpy(hdr + 10, &off, 4); memcpy(hdr + 14, &bi, 4); memcpy(hdr + 18, &w, 4); memcpy(hdr + 22, &h, 4); memcpy(hdr + 26, &pl, 2); memcpy(hdr + 28, &bp, 2);
   f.write((char*)hdr, 54); f.write((char*)bgr.data(), bgr.size());
 }
-// Thumbnail (every 4th pixel) of the w x h top-left region of a colour target, as BMP in EvDir().
+// Thumbnail (~320 px wide) of the w x h (host pixels) top-left region of a colour target, as BMP in EvDir().
 static void DumpThumb(ID3D11Texture2D* tex, uint32_t w, uint32_t h, const char* name) {
   D3D11_TEXTURE2D_DESC d{}; tex->GetDesc(&d);
   if (d.Format == DXGI_FORMAT_R24G8_TYPELESS || d.SampleDesc.Count != 1) return;
@@ -1986,12 +1986,13 @@ static void DumpThumb(ID3D11Texture2D* tex, uint32_t w, uint32_t h, const char* 
   D3D11_BOX box{0, 0, 0, w, h, 1}; context->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, tex, 0, &box);
   D3D11_MAPPED_SUBRESOURCE m; if (FAILED(context->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
   auto h2f = [](uint16_t v) { uint32_t e = (v >> 10) & 31, mt = v & 1023; float f = e == 0 ? mt / 1024.f * 6.1035e-5f : (e == 31 ? 65504.f : (1.f + mt / 1024.f) * exp2f((float)e - 15.f)); return (v >> 15) ? -f : f; };
-  uint32_t tw = w / 4, th = h / 4; std::vector<uint8_t> bgr(tw * th * 3);
+  const uint32_t sp = std::max(4u, w / 320);  // sample step: the whole target, ~320 px wide (scaled targets included)
+  uint32_t tw = (w / sp) & ~3u, th = h / sp; if (!tw || !th) { context->Unmap(st.Get(), 0); return; } std::vector<uint8_t> bgr(tw * th * 3);
   for (uint32_t y = 0; y < th; ++y) for (uint32_t x = 0; x < tw; ++x) {
-    const uint8_t* row = (const uint8_t*)m.pData + (size_t)(y * 4) * m.RowPitch; uint8_t* o = &bgr[((th - 1 - y) * tw + x) * 3];
-    if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) { const uint16_t* p = (const uint16_t*)row + x * 16; for (int c = 0; c < 3; ++c) o[2 - c] = (uint8_t)(std::clamp(h2f(p[c]), 0.f, 1.f) * 255.f + 0.5f); }
-    else if (d.Format == DXGI_FORMAT_R32_FLOAT) { float v = ((const float*)row)[x * 4]; o[0] = o[1] = o[2] = (uint8_t)(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); }
-    else { const uint8_t* p = row + x * 16; o[0] = p[2]; o[1] = p[1]; o[2] = p[0]; }
+    const uint8_t* row = (const uint8_t*)m.pData + (size_t)(y * sp) * m.RowPitch; uint8_t* o = &bgr[((th - 1 - y) * tw + x) * 3];
+    if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) { const uint16_t* p = (const uint16_t*)row + x * sp * 4; for (int c = 0; c < 3; ++c) o[2 - c] = (uint8_t)(std::clamp(h2f(p[c]), 0.f, 1.f) * 255.f + 0.5f); }
+    else if (d.Format == DXGI_FORMAT_R32_FLOAT) { float v = ((const float*)row)[x * sp]; o[0] = o[1] = o[2] = (uint8_t)(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); }
+    else { const uint8_t* p = row + x * sp * 4; o[0] = p[2]; o[1] = p[1]; o[2] = p[0]; }
   }
   context->Unmap(st.Get(), 0);
   WriteBmp(EvDir() / name, bgr, tw, th);
@@ -2571,7 +2572,7 @@ static void HandleCopy() {
         Log("nx: EV %04u COPY dest=%08X %dx%d at %d,%d base=%X srcfmt=%u content=%d f7e3=%d dinfo=%08X ctl=%08X surf=%08X clear=%08X pack=%d swap=%d", n, dest, w, h, x0, y0, base, src_cfmt,
             cit != edram_content_cfmt.end() ? (int)cit->second : -1, (int)f7e3, dinfo, ctl, registers[kRB_SURFACE_INFO], registers[kRB_COLOR_CLEAR], pack, (int)swap);
         if (dst.tex && w <= 1280 && h <= 720) { char nm[64];
-          if (!ev_dir.empty()) { snprintf(nm, sizeof nm, "ev_%04u_copy_%08X.bmp", n, dest); DumpThumb(dst.tex.Get(), (uint32_t)w, (uint32_t)h, nm); }
+          if (!ev_dir.empty()) { snprintf(nm, sizeof nm, "ev_%04u_copy_%08X.bmp", n, dest); DumpThumb(dst.tex.Get(), Sz((uint32_t)w, dst.rs), Sz((uint32_t)h, dst.rs), nm); }
           else { snprintf(nm, sizeof nm, "ev_%04u_copy_%08X.raw", n, dest); DumpRawTex(dst.tex.Get(), nm); } }
       }
       static const bool nowb = getenv("NX_NORESOLVEWB") != nullptr;
@@ -4258,7 +4259,7 @@ static void DrawGeometry(uint32_t initiator, uint32_t index_address, uint32_t in
     // which omitted the 1280-wide base-0 scene target needed to locate the black
     // ocean patches. These reads are limited to the known event window.
     if (!ev_dir.empty()) {  // F9 capture: thumbnail of the target after every colour draw
-      if (cmask && !depth_only && rt.tex) { char nm[80]; snprintf(nm, sizeof nm, "ev_%04u_vs%08X_ps%08X.bmp", n, (uint32_t)(shaders[0] >> 32), (uint32_t)(shaders[1] >> 32)); DumpThumb(rt.tex.Get(), rw, rh, nm); }
+      if (cmask && !depth_only && rt.tex) { char nm[80]; snprintf(nm, sizeof nm, "ev_%04u_vs%08X_ps%08X.bmp", n, (uint32_t)(shaders[0] >> 32), (uint32_t)(shaders[1] >> 32)); DumpThumb(rt.tex.Get(), Sz(rw, CurScale()), Sz(rh, CurScale()), nm); }
       if (depthctl & 6) EvDepthGrid(n, registers[kRB_DEPTH_INFO] & 0xFFF, dp.tex.Get());
     } else if (n >= 320 && n <= 340 && base == 0 && cmask && rt.tex) {
       char nm[64]; snprintf(nm, sizeof nm, "ev_%04u_base0_after_draw_ps%08X.raw", n, (uint32_t)(shaders[1] >> 32));

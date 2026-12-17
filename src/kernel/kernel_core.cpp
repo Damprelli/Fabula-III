@@ -481,9 +481,12 @@ void DumpThreads() {
       Log("nx:      critsec %08X owner kthread=%08X (thread %u) rec=%u", cs, ow, oid, rd32(cs + 0x14));
     }
     if (t->wait_kind != 0 || t->last_r1) {
-      std::string chain; uint32_t sp = t->last_r1;
-      for (int i = 0; i < 8 && sp > 0x1000 && sp < 0xA0000000u; i++) {
-        uint32_t prev = rd32(sp); if (prev <= sp || prev >= 0xA0000000u) break;
+      // The thread may be running while this walks its stack: only follow aligned back-chain links inside its own
+      // stack (a stale link once pointed at reserved, uncommitted memory and crashed the game here).
+      std::string chain; uint32_t sp = t->last_r1; const uint32_t lo = t->stack_low, hi = t->stack_high;
+      auto in_stack = [&](uint32_t a) { return hi > lo && a >= lo && a + 4 <= hi && (a & 3) == 0; };
+      for (int i = 0; i < 8 && in_stack(sp); i++) {
+        uint32_t prev = rd32(sp); if (prev <= sp || !in_stack(prev) || !in_stack(prev - 8)) break;
         char b[16]; snprintf(b, sizeof b, " %08X", rd32(prev - 8)); chain += b; sp = prev;
       }
       Log("nx:      stack:%s", chain.c_str());
