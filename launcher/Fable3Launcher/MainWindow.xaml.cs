@@ -21,9 +21,16 @@ public partial class MainWindow : Window
     private bool _filesOk;
     private CancellationTokenSource? _task;
     private bool _loadingSettings;
+    private GameIni _ini = new();
+    private readonly string[] _playArgs;
+    private readonly bool _playMode;
 
-    public MainWindow()
+    /// <param name="playArgs">RecompLauncher's game settings (after --play), used by the Play button.</param>
+    /// <param name="playMode">Opened by RecompLauncher's Play: the launcher exits with the game's exit code.</param>
+    public MainWindow(string[]? playArgs = null, bool playMode = false)
     {
+        _playArgs = playArgs ?? Array.Empty<string>();
+        _playMode = playMode;
         InitializeComponent();
         var assembly = System.Reflection.Assembly.GetExecutingAssembly();
         string? version = (System.Attribute.GetCustomAttribute(assembly,
@@ -100,9 +107,11 @@ public partial class MainWindow : Window
 
         // Step 3: recompile
         SetStep(BuildBadge, BuildMark, "3", built);
-        BuildState.Text = built ? "fable_3.exe is built for this version of the launcher."
+        BuildState.Text = built ? "fable3.exe is built for this version of the launcher."
             : !_filesOk || !toolsOk ? "Needs steps 1 and 2."
             : File.Exists(_layout.ExePath) ? "The launcher was updated: recompile to apply the changes."
+            : File.Exists(Path.Combine(_layout.RecompDir, "build.stamp"))
+                ? "Version 0.8.5 is a new native build: recompile once (20–60 minutes)."
             : "Generates C++ from your default.xex and compiles it. Takes 20–60 minutes.";
         BuildButton.Style = (Style)FindResource(built ? "GhostButton" : "PrimaryButton");
         BuildButton.IsEnabled = !busy && _filesOk && toolsOk;
@@ -142,18 +151,33 @@ public partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------ play
-    private void OnPlay(object sender, RoutedEventArgs e)
+    private async void OnPlay(object sender, RoutedEventArgs e)
     {
+        Process game;
         try
         {
-            GameRunner.Start(_layout, _settings).Dispose();
-            WindowState = WindowState.Minimized;
+            game = GameRunner.Start(_layout, _settings, _playArgs);
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, $"Could not start the game:\n{ex.Message}", AppName,
                             MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
         }
+        // Hidden while the game runs. From RecompLauncher's Play the launcher then exits with the
+        // game's exit code (its play time and crash tracking follow the game); otherwise it comes back.
+        Hide();
+        await game.WaitForExitAsync();
+        int code = game.ExitCode;
+        game.Dispose();
+        if (_playMode)
+        {
+            Application.Current.Shutdown(code);
+            return;
+        }
+        LoadSettingsIntoUi();  // the F2 menu may have changed the video settings
+        Show();
+        Activate();
     }
 
     // ------------------------------------------------------- background tasks
@@ -289,14 +313,18 @@ public partial class MainWindow : Window
     private void LoadSettingsIntoUi()
     {
         _loadingSettings = true;
-        OptFullscreen.IsChecked = _settings.Fullscreen;
-        OptExclusive.IsChecked = _settings.ExclusiveFullscreen;
-        OptVSync.IsChecked = _settings.VSync;
+        _ini = GameIni.Load(_layout, _settings);
+        OptFullscreen.IsChecked = _ini.Fullscreen;
+        OptVSync.IsChecked = _ini.VSync;
+        OptShowFps.IsChecked = _ini.ShowFps;
         OptPtBr.IsChecked = _settings.PtBrTranslation;
         OptPtBr.IsEnabled = Translation.IsAvailable;
-        OptExclusive.IsEnabled = _settings.Fullscreen;
-        foreach (RadioButton chip in AnisoPanel.Children.OfType<RadioButton>())
-            chip.IsChecked = int.Parse((string)chip.Tag) == _settings.Anisotropic;
+        OptPlayDirect.IsChecked = _settings.PlayDirect;
+        CheckChip(FpsPanel, _ini.FpsLimit);
+        CheckChip(ResPanel, _ini.ResScale);
+        CheckChip(UpPanel, _ini.Upscaler);
+        CheckChip(QualPanel, _ini.UpQuality);
+        QualPanel.Visibility = _ini.Upscaler != 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (RadioButton chip in SavePanel.Children.OfType<RadioButton>())
             chip.IsChecked = (string)chip.Tag == _settings.SaveMode;
         SavePathText.Text = _settings.SaveRoot(_layout);
@@ -310,21 +338,33 @@ public partial class MainWindow : Window
         _loadingSettings = false;
     }
 
+    private static void CheckChip(Panel panel, int value)
+    {
+        foreach (RadioButton chip in panel.Children.OfType<RadioButton>())
+            chip.IsChecked = int.Parse((string)chip.Tag) == value;
+    }
+
     private void OnSettingChanged(object sender, RoutedEventArgs e)
     {
-        if (_loadingSettings || OptExclusive == null || OptVSync == null || OptPtBr == null) return;
+        if (_loadingSettings || OptPlayDirect == null || OptShowFps == null || OptPtBr == null) return;
         _settings.PtBrTranslation = OptPtBr.IsChecked == true;
-        _settings.Fullscreen = OptFullscreen.IsChecked == true;
-        _settings.ExclusiveFullscreen = OptExclusive.IsChecked == true;
-        _settings.VSync = OptVSync.IsChecked == true;
-        OptExclusive.IsEnabled = _settings.Fullscreen;
+        _settings.PlayDirect = OptPlayDirect.IsChecked == true;
+        _settings.Fullscreen = _ini.Fullscreen = OptFullscreen.IsChecked == true;
+        _settings.VSync = _ini.VSync = OptVSync.IsChecked == true;
+        _ini.ShowFps = OptShowFps.IsChecked == true;
         SaveSettings();
     }
 
-    private void OnAnisoChanged(object sender, RoutedEventArgs e)
+    private void OnVideoChip(object sender, RoutedEventArgs e)
     {
-        if (_loadingSettings) return;
-        _settings.Anisotropic = int.Parse((string)((RadioButton)sender).Tag);
+        if (_loadingSettings || QualPanel == null) return;
+        var chip = (RadioButton)sender;
+        int value = int.Parse((string)chip.Tag);
+        if (chip.Parent == FpsPanel) _ini.FpsLimit = value;
+        else if (chip.Parent == ResPanel) _ini.ResScale = value;
+        else if (chip.Parent == UpPanel) _ini.Upscaler = value;
+        else if (chip.Parent == QualPanel) _ini.UpQuality = value;
+        QualPanel.Visibility = _ini.Upscaler != 0 ? Visibility.Visible : Visibility.Collapsed;
         SaveSettings();
     }
 
@@ -633,6 +673,7 @@ public partial class MainWindow : Window
         try
         {
             _settings.Save();
+            _ini.Save(_layout);
         }
         catch (Exception ex)
         {

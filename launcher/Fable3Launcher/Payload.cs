@@ -7,9 +7,9 @@ namespace Fable3Launcher;
 
 /// <summary>
 /// The files the launcher carries (embedded by launcher\make-payload.ps1):
-///   payload/src.zip  project files: manifest, switch tables, CMake files, src\, config\
-///   payload/sdk.zip  prebuilt ReXGlue SDK: runtime + GPU plugin DLLs, import/static
-///                    libs, headers, CMake package and the rexglue codegen tool
+///   payload/src.zip  project files: CMakeLists.txt, manifest, switch tables, src\, include\,
+///                    thirdparty\ (FFmpeg subset, SIMDe, FSR 3.1 / XeSS headers and runtimes)
+///   payload/sdk.zip  the ReXGlue codegen tool (rexglue.exe + rexruntime.dll)
 /// Neither contains anything taken from the game.
 /// </summary>
 public static class Payload

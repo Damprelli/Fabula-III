@@ -46,8 +46,8 @@ public sealed class ToolInstaller
             string inner = Directory.GetDirectories(temp).Single();
             string target = Path.Combine(_layout.ToolsDir, "cmake");
             if (Directory.Exists(target)) Directory.Delete(target, true);
-            Directory.Move(inner, target);
-            Directory.Delete(temp, true);
+            await MoveWithRetryAsync(inner, target, cancel);
+            try { Directory.Delete(temp, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         if (tools.NinjaExe == null)
@@ -150,4 +150,24 @@ public sealed class ToolInstaller
     }
 
     private static string Mb(long bytes) => $"{bytes / 1048576.0:0} MB";
+
+    /// <summary>
+    /// Antivirus scanners hold freshly unpacked executables for a few seconds, which makes the
+    /// move fail with "access denied": retry for up to half a minute.
+    /// </summary>
+    private static async Task MoveWithRetryAsync(string from, string to, CancellationToken cancel)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(from, to);
+                return;
+            }
+            catch (Exception ex) when (attempt < 30 && ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(1000, cancel);
+            }
+        }
+    }
 }

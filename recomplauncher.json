@@ -25,7 +25,7 @@
     }
   ],
   "prepare": {
-    "label": "Recompiling Fable III on your PC (about 20 to 60 minutes)",
+    "label": "Recompiling Fable III natively on your PC (about 20 to 60 minutes)",
     "program": [
       "Fable3Launcher.exe"
     ],
@@ -35,7 +35,7 @@
     ],
     "keeps_copy": true,
     "done": [
-      "{install}/recomp/build.stamp",
+      "{install}/recomp/native.stamp",
       "{install}/game/default.xex"
     ],
     "options": [
@@ -50,7 +50,7 @@
       {
         "id": "ptbr_translation",
         "label": "Install the Brazilian Portuguese translation (Português do Brasil)",
-        "note": "Replaces the Russian text. In the game, choose Russian in Options to play in Portuguese.",
+        "note": "Replaces the English text (and the Russian one). Voices stay in English. No need to change the game's language.",
         "args": [
           "--ptbr"
         ]
@@ -69,7 +69,7 @@
     {
       "id": "language",
       "label": "Brazilian Portuguese translation",
-      "help": "Puts the pt-BR text in place of the Russian one. In the game, choose Russian in Options. For a game already started: start a new game, open Options at the gender selection, switch to Russian, then load your save.",
+      "help": "Puts the pt-BR text in place of the English (and Russian) one. Voices stay in English.",
       "group": "Language",
       "in": "args",
       "choices": [
@@ -84,7 +84,7 @@
           ]
         },
         {
-          "label": "Off (original Russian)",
+          "label": "Off (original text)",
           "args": [
             "--ptbr=off"
           ]
@@ -93,8 +93,8 @@
     },
     {
       "id": "resolution",
-      "label": "Internal resolution",
-      "help": "Resolution the game renders at. Higher is sharper and heavier. Also in the game's F2 menu.",
+      "label": "Resolution",
+      "help": "Final image size. Higher is sharper and heavier. Also in the game's F2 menu.",
       "group": "Video",
       "in": "args",
       "choices": [
@@ -103,19 +103,19 @@
           "args": []
         },
         {
-          "label": "720p (native)",
+          "label": "720p (1x)",
           "args": [
             "--resolution_scale=1"
           ]
         },
         {
-          "label": "1440p",
+          "label": "1440p (2x)",
           "args": [
             "--resolution_scale=2"
           ]
         },
         {
-          "label": "2160p (4K)",
+          "label": "2160p (3x)",
           "args": [
             "--resolution_scale=3"
           ]
@@ -123,9 +123,108 @@
       ]
     },
     {
+      "id": "upscaler",
+      "label": "Upscaler",
+      "help": "Renders below the resolution and rebuilds the detail (more FPS). Also in the F2 menu.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "Off",
+          "args": [
+            "--upscaler=off"
+          ]
+        },
+        {
+          "label": "AMD FSR 3.1",
+          "args": [
+            "--upscaler=fsr"
+          ]
+        },
+        {
+          "label": "Intel XeSS",
+          "args": [
+            "--upscaler=xess"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "upscale_quality",
+      "label": "Upscaler quality",
+      "help": "How far below the resolution the game renders with an upscaler.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "Native AA",
+          "args": [
+            "--upscale_quality=native"
+          ]
+        },
+        {
+          "label": "Quality",
+          "args": [
+            "--upscale_quality=quality"
+          ]
+        },
+        {
+          "label": "Balanced",
+          "args": [
+            "--upscale_quality=balanced"
+          ]
+        },
+        {
+          "label": "Performance",
+          "args": [
+            "--upscale_quality=performance"
+          ]
+        },
+        {
+          "label": "Ultra Performance",
+          "args": [
+            "--upscale_quality=ultra"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame rate",
+      "help": "30 is the original Xbox 360 frame rate; 60 keeps the game speed unchanged.",
+      "group": "Video",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Fable III launcher setting",
+          "args": []
+        },
+        {
+          "label": "30 FPS",
+          "args": [
+            "--fps_limit=30"
+          ]
+        },
+        {
+          "label": "60 FPS",
+          "args": [
+            "--fps_limit=60"
+          ]
+        }
+      ]
+    },
+    {
       "id": "fullscreen",
       "label": "Display mode",
-      "help": "Also changeable in game with F2 or Alt+Enter.",
+      "help": "Also changeable in game with F2.",
       "group": "Video",
       "in": "args",
       "choices": [
@@ -173,37 +272,6 @@
       ]
     },
     {
-      "id": "filter",
-      "label": "Image filter",
-      "help": "How the picture is fitted to the screen. Also in the F2 menu.",
-      "group": "Video",
-      "in": "args",
-      "choices": [
-        {
-          "label": "Fable III launcher setting",
-          "args": []
-        },
-        {
-          "label": "Smooth (bilinear)",
-          "args": [
-            "--present_effect=bilinear"
-          ]
-        },
-        {
-          "label": "Sharp (AMD CAS)",
-          "args": [
-            "--present_effect=cas"
-          ]
-        },
-        {
-          "label": "AMD FSR 1",
-          "args": [
-            "--present_effect=fsr"
-          ]
-        }
-      ]
-    },
-    {
       "id": "fps",
       "label": "FPS counter",
       "help": "Shows the frame rate in a corner of the screen. Also in the F2 menu.",
@@ -230,8 +298,8 @@
     },
     {
       "id": "input",
-      "label": "Keyboard and mouse",
-      "help": "Play with keyboard and mouse as well as a controller. Remap keys in the Fable III launcher's Controls tab.",
+      "label": "Keyboard and mouse with a controller",
+      "help": "Without a controller the keyboard and mouse always work. On: they also work alongside a controller. Remap keys in the Fable III launcher's Controls tab.",
       "group": "Controls",
       "in": "args",
       "choices": [
@@ -246,7 +314,7 @@
           ]
         },
         {
-          "label": "Off (controller only)",
+          "label": "Off (controller only when one is connected)",
           "args": [
             "--mnk_mode=false"
           ]
@@ -283,8 +351,8 @@
     },
     {
       "id": "logs",
-      "label": "Setup logs",
-      "help": "setup.log and build.log from the recompile step.",
+      "label": "Logs",
+      "help": "setup.log and build.log from the recompile step; fable3.log is in recomp\\src\\out\\build\\native.",
       "open": "logs"
     }
   ],

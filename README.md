@@ -3,13 +3,14 @@
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 Recompilação estática do **Fable III** (Xbox 360, title ID `4D5308D6`) para
-Windows x64 nativo, usando o [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
-O código PowerPC do jogo é traduzido para C++ na hora da compilação pelo
-`rexglue codegen`, guiado pelo [`fable_3_manifest.toml`](fable_3_manifest.toml).
-A emulação da GPU é o backend Xenos/D3D12 do SDK, alinhado com o Xenia Canary.
+Windows x64 nativo. O código PowerPC do jogo é traduzido para C++ pelo
+`rexglue codegen` do [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk),
+guiado pelo [`fable_3_manifest.toml`](fable_3_manifest.toml).
 
-Feito nos moldes do [Fable 2 Recomp](https://github.com/himdo/Fable-2-Recomp),
-sobre o mesmo fork do SDK.
+Desde a versão 0.8.5 o jogo roda sobre um **runtime próprio**, sem emulador:
+kernel, arquivos, saves, áudio (XAudio2 + decodificador XMA) e um renderizador
+**Direct3D 11** próprio, com escala de resolução e **AMD FSR 3.1** / **Intel XeSS**.
+Do SDK, só a ferramenta de codegen continua sendo usada.
 
 - **Nenhum arquivo do jogo incluído**: este repositório contém apenas código-fonte.
   Você precisa da sua própria cópia do jogo, a partir de um disco que você possui.
@@ -23,18 +24,18 @@ sobre o mesmo fork do SDK.
 
 ## 🚧 Situação atual
 
-Em desenvolvimento. O jogo inicia, roda a introdução e chega às primeiras áreas.
-Problemas conhecidos:
+Jogável e em desenvolvimento. **Falta pouco para a versão 1.0.** O que ainda falta:
 
-- Algumas funções que o jogo só chama por ponteiro ainda podem faltar no
-  manifesto. Nesse caso o jogo fecha com
-  `Call to invalid or unregistered function at guest address 0x...` no log.
-  Abra uma issue com o endereço e o que você estava fazendo.
-- Algumas sombras podem ficar escuras demais, por exemplo a escada do jardim
-  no começo.
-- A partir da ponte do castelo, alguns lightmaps aparecem com blocos verdes ou
-  brancos. O Xenia Canary tem o mesmo problema.
-- Só o renderizador D3D12 está configurado.
+- acabar com as quedas de FPS que restam em algumas áreas abertas grandes;
+- diminuir o rastro (ghosting) do FSR e do XeSS em objetos rápidos;
+- menos travadas na primeira vez que cada área carrega (compilação de shaders);
+- testar em placas NVIDIA e Intel (só foi testado numa AMD RX 6600);
+- jogar a versão nativa do começo ao fim, conferindo a tradução e o teclado e mouse.
+
+**DLSS está nos planos**, mas sem uma placa da NVIDIA para testar isso pode
+demorar mais do que o previsto.
+
+A CPU precisa de AVX2 (qualquer Intel desde 2013 ou AMD desde 2015).
 
 ## 📦 Download e instalação (recomendado)
 
@@ -68,9 +69,19 @@ Baixe o **`Fable3Recompiled-vX.Y.Z-Windows-x64.zip`** (ou só o
 Quando sair uma versão nova do launcher, o passo 3 pede para recompilar. Os
 arquivos do jogo e as ferramentas continuam instalados.
 
-Em **Settings** ficam as opções de vídeo: tela cheia, tela cheia exclusiva,
-VSync e filtro de textura. Elas são salvas ao lado do launcher e passadas para o
-jogo toda vez que ele inicia.
+Em **Settings** ficam:
+
+- **Display:** tela cheia, VSync, contador de FPS e 30 ou 60 FPS.
+- **Resolution and upscaling:** resolução (1x 720p, 2x 1440p, 3x 2160p),
+  upscaler (FSR 3.1 ou XeSS) e qualidade (Native AA, Quality, Balanced,
+  Performance, Ultra Perf.).
+- **Language:** tradução pt-BR.
+- **Startup:** **Start the game directly**. Com essa opção ligada, o launcher,
+  o atalho e o Play do RecompLauncher vão direto para o jogo. Segure **Shift**
+  ao abrir para ver o launcher de novo.
+- **Saves:** onde os saves ficam.
+
+As opções de vídeo são as mesmas do menu F2 do jogo, e mudar num lugar muda no outro.
 
 ### Pelo RecompLauncher
 
@@ -80,9 +91,10 @@ o Fable III certo. Depois roda a preparação sozinho: extrai o disco, instala a
 ferramentas de compilação e recompila o jogo. Na tela de preparação, marque a
 opção do **Visual Studio Build Tools** para aceitar a licença da Microsoft.
 Marque também a **tradução pt-BR**, se quiser. As opções do jogo (resolução,
-tela cheia, VSync, filtro, FPS, teclado e mouse, tradução) também aparecem na
+upscaler, FPS, tela cheia, VSync, teclado e mouse, tradução) também aparecem na
 página do jogo no RecompLauncher.
-Depois disso, o jogo abre direto pelo botão Play. Os saves entram nos backups
+O botão Play abre a janela do launcher, com o botão PLAY. Para ir direto ao
+jogo, ligue **Start the game directly** na aba Settings. Os saves entram nos backups
 do launcher. Tudo isso vem do arquivo `recomplauncher.json`, que vai em cada
 release.
 
@@ -122,79 +134,64 @@ Pré-requisitos (Windows 10/11 x64):
 - **Visual Studio 2022 ou mais novo, ou o Build Tools**, com "Desenvolvimento
   para desktop com C++" (ferramentas MSVC x64 e o Windows SDK).
 - **LLVM 22 ou mais novo** (clang/clang++/lld), no PATH ou em
-  `C:\Program Files\LLVM`. A STL do MSVC 14.52 ou mais novo recusa Clang antigo.
+  `C:\Program Files\LLVM`.
 - **CMake 3.25+** e **Ninja**, no PATH.
-- **Git** e **Python 3**, no PATH.
-- Internet na primeira compilação, para baixar o SDK.
+- **Git** e **Python 3**, no PATH (só para preparar a ferramenta de codegen).
 
-Depois, num prompt de comando normal:
+Depois, no PowerShell:
 
 ```
-build.cmd            :: RelWithDebInfo, otimizado e com símbolos (padrão)
-build.cmd -release   :: Release
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Na primeira vez, o `build.cmd`:
+O `build.ps1`:
 
 1. Confere o `game\default.xex` ([tools/check_game.py](tools/check_game.py)).
-2. Clona o fork do SDK
+2. Na primeira vez, clona o fork do SDK
    [himdo/rexglue-sdk](https://github.com/himdo/rexglue-sdk) no commit fixado,
-   em `thirdparty\rexglue-sdk`, aplica o
-   [`thirdparty/rexglue-sdk-fable3.patch`](thirdparty/rexglue-sdk-fable3.patch),
-   compila o SDK e o deixa em `out\sdk` (veja
-   [tools/setup_sdk.py](tools/setup_sdk.py)). As compilações seguintes
-   reaproveitam esse SDK.
-3. Roda o `rexglue codegen` no manifesto. Isso gera a pasta `generated\`, com
-   cerca de 250 arquivos C++ recompilados do `default.xex`, que nunca vão para o
+   aplica o [`thirdparty/rexglue-sdk-fable3.patch`](thirdparty/rexglue-sdk-fable3.patch)
+   e compila o SDK em `out\sdk` ([tools/setup_sdk.py](tools/setup_sdk.py)). Só o
+   `rexglue.exe` (codegen) é usado.
+3. Roda o `rexglue codegen` no manifesto. Isso gera `generated\default\`, com
+   cerca de 580 arquivos C++ recompilados do `default.xex`, que nunca vão para o
    repositório.
-4. Compila o `out\build\<preset>\fable_3.exe` e copia o `config\fable_3.toml` e
-   o plugin de GPU `rexgpu-xenos.dll` para junto dele.
+4. Compila `out\build\native\fable3.exe` (o runtime nativo de `src\` mais o código
+   gerado) e copia para junto dele as DLLs do FSR 3.1 e do XeSS.
 
 A primeira compilação demora, porque o código recompilado é grande.
-
-O Git só é necessário para compilar a partir do código: o
-`tools/setup_sdk.py` clona o fork do SDK com seus ~20 submódulos e aplica o
-patch do Fable III. Quem usa o instalador nunca precisa do Git.
 
 ## 🎮 Rodar
 
 ```
-run.cmd
+powershell -ExecutionPolicy Bypass -File run.ps1
 ```
 
-Isso inicia o `fable_3.exe` em janela, com `--game_data_root=game`. As
-configurações de execução ficam em [`config/fable_3.toml`](config/fable_3.toml):
-a compilação copia o arquivo para junto do exe, e parâmetros de linha de
-comando têm prioridade sobre ele. O log é o `fable_3.log`, ao lado do exe. Os
-saves e o cache de shaders ficam em `Documentos\fable_3`.
+Isso inicia o `fable3.exe` com `--game game`. As opções de vídeo ficam no
+`fable3.ini` e as de teclado e mouse no `fable3_input.ini`, ao lado do exe. O
+log é o `fable3.log`, também ao lado do exe. Os saves ficam em
+`Documentos\fable_3`, no mesmo lugar e formato das versões anteriores.
 
 ## 🎛️ Menu de vídeo, FPS e controles
 
 ### Menu de vídeo (F2)
 
-Aperte **F2** durante o jogo. O menu ocupa a esquerda da tela e o jogo continua
-visível à direita, para você ver cada mudança. Aperte F2 de novo para fechar.
-Tudo é salvo sozinho no `fable_3.toml`.
+Aperte **F2** durante o jogo. Tudo muda na hora, sem reiniciar, e é salvo
+sozinho no `fable3.ini`.
 
-- **Tela cheia:** liga e desliga na hora.
-- **Mostrar FPS:** contador no canto superior direito, visível também em tela
-  cheia. Fica dourado a 57 FPS ou mais e muda de cor quando cai.
-- **Filtro de imagem:** muda na hora.
-  - *Suave:* bilinear, sem filtro.
-  - *Nítido:* AMD CAS, com controle de nitidez.
-  - *FSR 1:* AMD FSR 1, melhor para ampliar 720p para telas maiores.
-- **Resolução interna:** 720p (1x), 1440p (2x) ou 2160p (3x). Vale a partir do
-  próximo início do jogo.
-  - Para aplicar já, clique em **Reiniciar agora** e depois em **Confirmar
-    reinício**. O jogo fecha e abre de novo sozinho, na nova resolução.
-  - O progresso desde o último save é perdido. Salve antes.
-  - Numa tela 1080p, 1440p fica mais nítido (supersampling). Se o PC for fraco,
-    use 720p com FSR 1.
+- **Tela cheia** e **VSync**.
+- **Mostrar FPS:** contador no canto superior direito.
+- **Limite de FPS:** 30 (original) ou 60. A velocidade do jogo não muda.
+- **Resolução:** 1x (720p), 2x (1440p) ou 3x (2160p). É o tamanho final da imagem.
+- **Upscaler:** desligado, **AMD FSR 3.1** ou **Intel XeSS**, com a qualidade
+  Native AA, Quality, Balanced, Performance ou Ultra Performance. O upscaler
+  renderiza abaixo da resolução escolhida e reconstrói o detalhe. Para ganhar
+  FPS, deixe a resolução em 1x e use FSR ou XeSS. Em 2x ou 3x com upscaler a
+  imagem fica mais nítida, mas o jogo pesa mais que em 1x puro.
 
 ### Teclado e mouse (launcher, aba Controls)
 
-O controle sempre funciona. Para jogar também com teclado e mouse, ao mesmo
-tempo:
+O controle sempre funciona. Sem controle conectado, o teclado e o mouse
+funcionam sempre. Para usar os dois ao mesmo tempo:
 
 1. Abra o launcher e vá na aba **Controls**.
 2. Ligue **Keyboard and mouse**.
@@ -221,14 +218,17 @@ tempo:
 | Back / Start (Santuário) | Back / Start | Tab / Esc ou Enter |
 
 F2, F3, F4, F7 e a crase ficam reservadas para os menus e não podem ser usadas.
+O menu F2 solta o cursor do mouse.
 
 ## 🇧🇷 Tradução em português do Brasil
 
-O jogo pode ser jogado com o texto em português do Brasil. A tradução ocupa o
-lugar do idioma **russo**: com ela ligada, escolha **Russo** nas opções do jogo.
+O jogo pode ser jogado com o texto em português do Brasil. Desde a 0.8.5 a
+tradução ocupa o lugar do **inglês** e também o do **russo**: não é preciso trocar o
+idioma do jogo, e quem já tinha escolhido russo por causa da tradução antiga
+continua vendo português. As vozes continuam em inglês.
 
 - **Launcher próprio:** aba **Settings**, card **Language**, ligue
-  **Brazilian Portuguese translation**.
+  **Português do Brasil**.
 - **RecompLauncher, primeira instalação:** marque **Install the Brazilian
   Portuguese translation** na tela de preparação.
 - **RecompLauncher, quem só está atualizando:** na página do jogo, em
@@ -236,38 +236,31 @@ lugar do idioma **russo**: com ela ligada, escolha **Russo** nas opções do jog
 
 O release traz só os textos traduzidos. O arquivo de texto do jogo é montado no
 seu PC a partir do seu próprio disco. O original fica guardado em
-`recomp	ranslation`, e ao desligar a opção ele volta.
-
-**Já começou um jogo?** Inicie um **novo jogo**. Na seleção de gênero, vá em
-**Opções** e troque o idioma para **Russo**. Depois de iniciar, carregue o seu
-save principal e continue jogando em português.
+`recomp\translation`, e ao desligar a opção os textos e as fontes originais dos
+dois idiomas voltam.
 
 ## 🚀 Launcher e releases
 
 ```
-build.cmd        :: uma vez: baixa, aplica o patch e prepara o SDK em out\sdk\win-amd64
-package.cmd      :: out\dist\Fable3Launcher.exe, o único arquivo de um release
+powershell -ExecutionPolicy Bypass -File package.ps1 -Sdk out\sdk\win-amd64
 ```
 
-O arquivo do release é o launcher com um pacote embutido, montado pelo
-`launcher\make-payload.ps1`. O pacote tem duas partes:
+Gera em `out\dist` o zip do release e o `Fable3Launcher-X.Y.Z.exe` avulso. O
+launcher leva um pacote embutido, montado pelo `launcher\make-payload.ps1`:
 
-- `src.zip`: os arquivos do projeto, ou seja, o manifesto, as tabelas de switch,
-  os arquivos do CMake, `src\` e `config\`.
-- `sdk.zip`: o SDK com o patch, já compilado. Traz as DLLs do runtime e do
-  plugin de GPU, as bibliotecas, os headers, o pacote do CMake e a ferramenta
-  de codegen `rexglue`.
+- `src.zip`: os arquivos do projeto, ou seja, `CMakeLists.txt`, o manifesto,
+  as tabelas de switch, `src\`, `include\` e `thirdparty\`. Em `thirdparty\`
+  ficam o FFmpeg (só o decodificador WMA Pro/XMA), o SIMDe e os headers e as DLLs do
+  FSR 3.1 e do XeSS, com as licenças.
+- `sdk.zip`: a ferramenta de codegen `rexglue.exe` e a `rexruntime.dll`.
 
 **Nada do jogo é distribuído.** O launcher extrai o disco do jogador, roda o
 `rexglue codegen` no `default.xex` dele e compila o resultado com os mesmos
-passos do `build.cmd`. A pasta de trabalho é
-`recomp\src\out\build\win-amd64-release`. O SDK foi compilado com o MSVC 14.52 e
-o clang 22, então o launcher exige o MSVC 14.52 ou mais novo: bibliotecas
-estáticas de um MSVC mais novo não podem ser linkadas por um mais antigo.
+passos do `build.ps1`, em `recomp\src\out\build\native`.
 
 O launcher é feito em WPF com .NET 8 e publicado como um único arquivo
-independente, de cerca de 90 MB. O visual é feito só com formas vetoriais e
-fontes do Windows. O `launcher\make-icon.ps1` desenha o ícone.
+independente. O visual é feito só com formas vetoriais e fontes do Windows. O
+`launcher\make-icon.ps1` desenha o ícone.
 
 ## 📁 Estrutura do repositório
 
@@ -275,12 +268,15 @@ fontes do Windows. O `launcher\make-icon.ps1` desenha o ícone.
 |---------|---------|
 | `fable_3_manifest.toml` | Manifesto do codegen: setjmp/longjmp, limites de funções definidos à mão e funções que o jogo só chama por ponteiro. Cada entrada explica por que está lá. |
 | `fable3_switch_tables.toml` | Tabelas de salto que o analisador não conseguiu resolver sozinho. |
-| `src/` | Aplicativo host, um `rex::ReXApp` simples que seleciona o plugin de GPU Xenos. |
+| `src/` | Runtime nativo: kernel e XAM (`src/kernel`), memória, carregador de XEX e janela (`src/runtime`), áudio XMA (`src/audio`) e o renderizador D3D11 com tradutor de shaders Xenos→HLSL, escala de resolução e FSR 3.1/XeSS (`src/gpu`). |
+| `include/` | Headers da ABI do código gerado (contexto PPC, intrínsecos), vindos do ReXGlue/Xenia (BSD). |
+| `thirdparty/` | FFmpeg (subconjunto), SIMDe, FidelityFX (FSR 3.1) e XeSS, cada um com sua licença, e o patch do SDK. |
 | `launcher/` | Launcher e instalador em WPF: extrai a imagem do disco (leitor XDVDFS), instala as ferramentas de compilação, recompila o jogo localmente, guarda as configurações e inicia o jogo. |
-| `package.cmd` | Gera o release em `out\dist`: o zip (launcher + `recomplauncher.json` + README) e o `Fable3Launcher-X.Y.Z.exe` avulso. |
+| `build.ps1`, `run.ps1` | Compilar e rodar a partir do código. |
+| `package.ps1` | Gera o release em `out\dist`: o zip (launcher + `recomplauncher.json` + README) e o `Fable3Launcher-X.Y.Z.exe` avulso. |
 | `recomplauncher.json` | Suporte ao RecompLauncher (vai na raiz de cada release). |
-| `config/fable_3.toml` | Configurações de execução (as cvars do SDK). |
-| `thirdparty/rexglue-sdk-fable3.patch` | Mudanças do Fable III no fork do SDK, descritas em [docs/TECHNICAL.md](docs/TECHNICAL.md). |
+| `thirdparty/rexglue-sdk-fable3.patch` | Mudanças do Fable III no fork do SDK (o codegen vem dele), descritas em [docs/TECHNICAL.md](docs/TECHNICAL.md). |
+| `legacy-rex/` | A versão anterior (até 0.6.3), que usava o runtime do SDK com GPU emulada. Só para referência. |
 | `tools/setup_sdk.py`, `tools/check_game.py` | Auxiliares da compilação. |
 | `tools/dev/` | Ferramentas de engenharia reversa: disassembler, scanners de funções faltando, captura de telas e captura do RenderDoc. |
 | `tools/resolve_shaders/` | Patch dos fontes dos shaders de resolve portados do Xenia. |
@@ -308,8 +304,12 @@ ajuda é bem-vinda!
   [fork do Fable 2 Recomp](https://github.com/himdo/rexglue-sdk) sobre o qual
   este projeto é construído.
 - [Xenia](https://github.com/xenia-project/xenia) e
-  [Xenia Canary](https://github.com/xenia-canary/xenia-canary): o código de GPU
-  (tradutor de shaders DXBC e shaders de resolve) foi portado do Canary 8db8b2e.
+  [Xenia Canary](https://github.com/xenia-canary/xenia-canary): referência para o
+  comportamento da GPU Xenos e do kernel; o decodificador XMA foi portado do Canary.
+- [AMD FidelityFX / FSR 3.1](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
+  e [Intel XeSS](https://github.com/intel/xess), redistribuídos conforme as licenças em
+  `thirdparty/`. [FFmpeg](https://ffmpeg.org) (LGPL), [SIMDe](https://github.com/simd-everywhere/simde)
+  e [Dear ImGui](https://github.com/ocornut/imgui) (menu F2).
 - As anotações sobre o formato `book.babel` vêm do
   [fable3-turkce-yama](https://github.com/ZenBlack0/fable3-turkce-yama).
 - Este projeto não é afiliado, associado ou endossado pela Microsoft ou pela

@@ -8,6 +8,10 @@ namespace Fable3Launcher;
 /// <summary>Starts the recompiled game with the launcher settings, and makes the desktop shortcut.</summary>
 public static class GameRunner
 {
+    /// <summary>
+    /// Starts fable3.exe. extra: RecompLauncher's game settings (after --play); they are written
+    /// into the game's settings like a change made in the launcher.
+    /// </summary>
     public static Process Start(GameLayout layout, LauncherSettings settings, IReadOnlyList<string>? extra = null)
     {
         extra ??= Array.Empty<string>();
@@ -27,36 +31,28 @@ public static class GameRunner
             // The game still starts, in the language the text file has now.
         }
 
+        GameIni ini = GameIni.Load(layout, settings);
+        ini.ApplyArguments(extra);
+        ini.Save(layout);
+        string? mnk = extra.FirstOrDefault(a => a.StartsWith("--mnk_mode=", StringComparison.Ordinal))?[11..];
+        settings.WriteInputFile(layout, mnk is "true" or "false" ? mnk == "true" : null);
+
         var start = new ProcessStartInfo(layout.ExePath)
         {
             WorkingDirectory = layout.BuildDir,
             UseShellExecute = false,
         };
-        // RecompLauncher's settings replace the launcher's own value of the same
-        // option: the game rejects an option given twice.
-        var passed = extra.Where(a => a.StartsWith("--", StringComparison.Ordinal) &&
-                                      !a.StartsWith("--ptbr=", StringComparison.Ordinal)).ToList();
-        var names = passed.Select(OptionName).ToHashSet(StringComparer.Ordinal);
-        var arguments = new List<string> { $"--game_data_root={layout.GameDir}" };
-        arguments.AddRange(settings.ToArguments(layout));
-        arguments.Add("--log_file=fable_3.log");
-        foreach (string argument in arguments.Where(a => !names.Contains(OptionName(a))))
-            start.ArgumentList.Add(argument);
-        foreach (string argument in passed) start.ArgumentList.Add(argument);
-        return Process.Start(start) ?? throw new InvalidOperationException("fable_3.exe did not start.");
+        start.ArgumentList.Add("--game");
+        start.ArgumentList.Add(layout.GameDir);
+        string? saves = settings.SaveDirOverride(layout);
+        if (saves != null) start.Environment["NX_SAVEDIR"] = saves;
+        return Process.Start(start) ?? throw new InvalidOperationException("fable3.exe did not start.");
     }
 
     /// <summary>
-    /// RecompLauncher's start step (Fable3Launcher.exe --play): runs the game with the
-    /// player's launcher settings and returns its exit code, so play time and
-    /// crashes are tracked on the game itself.
+    /// Runs the game with the player's launcher settings and returns its exit code, so
+    /// RecompLauncher tracks play time and crashes on the game itself.
     /// </summary>
-    private static string OptionName(string argument)
-    {
-        int equals = argument.IndexOf('=');
-        return equals < 0 ? argument : argument[..equals];
-    }
-
     public static int Play(string[] extra)
     {
         var layout = new GameLayout();

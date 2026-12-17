@@ -214,7 +214,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <ContentPresenter VerticalAlignment="Center"/>
+              <ContentPresenter VerticalAlignment="Center" Margin="0,0,14,0"/>
               <Border x:Name="Track" Grid.Column="1" Width="44" Height="22" CornerRadius="11"
                       Background="#FF2B241B" BorderBrush="{StaticResource GoldLine}" BorderThickness="1">
                 <Ellipse x:Name="Knob" Width="16" Height="16" Fill="{StaticResource Muted}"

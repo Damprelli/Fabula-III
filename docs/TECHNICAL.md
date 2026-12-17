@@ -1,5 +1,11 @@
 # Technical notes
 
+> Since 0.8.5 the game runs on its own native runtime (`src/`): kernel/XAM,
+> memory, XEX loader, XAudio2 + XMA, and a Direct3D 11 renderer with its own
+> Xenos→HLSL shader translator, resolution scaling and FSR 3.1/XeSS (through a
+> D3D12 interop bridge). Only `rexglue.exe` (codegen) is still used from the SDK.
+> The diagram below is the old (≤0.6.3) layout, kept in `legacy-rex/`.
+
 ## How the build fits together
 
 ```
@@ -122,5 +128,7 @@ layout is as follows:
 `babel.py` reads and rewrites the file, and the round trip is byte-identical
 for the text. The `ptbr_*` scripts extract unique strings, validate
 placeholders and tags (`%1`, `%name%`, `<a_img>`, `\n`) and rebuild the file.
-The Russian slot (`ru-ru`) is used for pt-BR, because its fonts already
-include all Portuguese accents.
+Since 0.8.5 pt-BR goes into the English slot (`en-uk`), which the game shows
+with its default language, and still into the Russian slot (`ru-ru`, with the
+English fonts swapped in for the missing accents), where up to 0.6.3 it was the
+only slot. The ~490 English lines that have no Russian counterpart were translated too.

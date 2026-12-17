@@ -241,88 +241,127 @@
         </StackPanel>
 
         <!-- Settings -->
-        <StackPanel x:Name="PageSettings" Visibility="Collapsed" VerticalAlignment="Center" MaxWidth="720">
-          <TextBlock Text="SETTINGS" Style="{StaticResource Eyebrow}" FontSize="14"/>
-          <TextBlock FontFamily="{StaticResource Serif}" FontSize="15" Foreground="{StaticResource Muted}"
-                     TextWrapping="Wrap" Margin="0,0,0,18">
-            Saved automatically and applied the next time the game starts.
-          </TextBlock>
-          <Border Style="{StaticResource Card}">
-            <StackPanel>
-              <TextBlock Text="DISPLAY" Style="{StaticResource Eyebrow}"/>
-              <CheckBox x:Name="OptFullscreen" Style="{StaticResource Switch}" Margin="0,4"
-                        Checked="OnSettingChanged" Unchecked="OnSettingChanged">
-                <StackPanel>
-                  <TextBlock Text="Fullscreen" FontSize="14"/>
-                  <TextBlock Text="Off runs the game in a window." FontSize="12" Foreground="{StaticResource Muted}"/>
-                </StackPanel>
-              </CheckBox>
-              <CheckBox x:Name="OptExclusive" Style="{StaticResource Switch}" Margin="0,12,0,4"
-                        Checked="OnSettingChanged" Unchecked="OnSettingChanged">
-                <StackPanel>
-                  <TextBlock Text="Exclusive fullscreen" FontSize="14"/>
-                  <TextBlock Text="Switches the display mode instead of a borderless window."
-                             FontSize="12" Foreground="{StaticResource Muted}"/>
-                </StackPanel>
-              </CheckBox>
-              <CheckBox x:Name="OptVSync" Style="{StaticResource Switch}" Margin="0,12,0,4"
-                        Checked="OnSettingChanged" Unchecked="OnSettingChanged">
-                <StackPanel>
-                  <TextBlock Text="VSync" FontSize="14"/>
-                  <TextBlock Text="Caps presentation at the monitor refresh rate and prevents tearing."
-                             FontSize="12" Foreground="{StaticResource Muted}"/>
-                </StackPanel>
-              </CheckBox>
-            </StackPanel>
-          </Border>
-          <Border Style="{StaticResource Card}" Margin="0,16,0,0">
-            <StackPanel>
-              <TextBlock Text="LANGUAGE" Style="{StaticResource Eyebrow}"/>
-              <CheckBox x:Name="OptPtBr" Style="{StaticResource Switch}" Margin="0,4"
-                        Checked="OnSettingChanged" Unchecked="OnSettingChanged">
-                <StackPanel>
-                  <TextBlock Text="Brazilian Portuguese translation (Português do Brasil)" FontSize="14"/>
-                  <TextBlock Text="Replaces the Russian text: choose Russian in the game's options to play in Portuguese."
-                             FontSize="12" Foreground="{StaticResource Muted}"/>
-                </StackPanel>
-              </CheckBox>
-            </StackPanel>
-          </Border>
-          <Border Style="{StaticResource Card}" Margin="0,16,0,0">
-            <StackPanel>
-              <TextBlock Text="TEXTURE FILTERING" Style="{StaticResource Eyebrow}"/>
-              <WrapPanel x:Name="AnisoPanel">
-                <RadioButton Content="Game default" Tag="-1" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-                <RadioButton Content="Off" Tag="0" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-                <RadioButton Content="2x" Tag="2" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-                <RadioButton Content="4x" Tag="3" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-                <RadioButton Content="8x" Tag="4" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-                <RadioButton Content="16x" Tag="5" Style="{StaticResource Chip}" GroupName="Aniso" Checked="OnAnisoChanged"/>
-              </WrapPanel>
-              <TextBlock Text="Anisotropic filtering keeps ground textures sharp at shallow angles."
-                         FontSize="12" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
-            </StackPanel>
-          </Border>
-          <Border Style="{StaticResource Card}" Margin="0,16,0,0">
-            <StackPanel>
-              <TextBlock Text="SAVES" Style="{StaticResource Eyebrow}"/>
-              <WrapPanel x:Name="SavePanel">
-                <RadioButton Content="Documents" Tag="documents" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
-                <RadioButton Content="Game folder" Tag="portable" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
-                <RadioButton x:Name="SaveCustomChip" Content="Custom…" Tag="custom" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
-              </WrapPanel>
-              <Grid Margin="0,10,0,0">
+        <Grid x:Name="PageSettings" Visibility="Collapsed" VerticalAlignment="Center">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="16"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel Grid.ColumnSpan="3" Margin="0,0,0,14">
+            <TextBlock Text="SETTINGS" Style="{StaticResource Eyebrow}" FontSize="14"/>
+            <TextBlock FontFamily="{StaticResource Serif}" FontSize="15" Foreground="{StaticResource Muted}" TextWrapping="Wrap">
+              Saved automatically and applied the next time the game starts. The video options are also in the game's F2 menu.
+            </TextBlock>
+          </StackPanel>
+
+          <StackPanel Grid.Row="1">
+            <Border Style="{StaticResource Card}" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="DISPLAY" Style="{StaticResource Eyebrow}"/>
+                <CheckBox x:Name="OptFullscreen" Style="{StaticResource Switch}" Margin="0,2"
+                          Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                  <StackPanel>
+                    <TextBlock Text="Fullscreen" FontSize="14"/>
+                    <TextBlock Text="Off runs the game in a window." FontSize="12" Foreground="{StaticResource Muted}"/>
+                  </StackPanel>
+                </CheckBox>
+                <CheckBox x:Name="OptVSync" Style="{StaticResource Switch}" Margin="0,8,0,2"
+                          Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                  <StackPanel>
+                    <TextBlock Text="VSync" FontSize="14"/>
+                    <TextBlock Text="Syncs frames to the monitor and prevents tearing." FontSize="12" Foreground="{StaticResource Muted}"/>
+                  </StackPanel>
+                </CheckBox>
+                <CheckBox x:Name="OptShowFps" Style="{StaticResource Switch}" Margin="0,8,0,2"
+                          Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                  <StackPanel>
+                    <TextBlock Text="FPS counter" FontSize="14"/>
+                    <TextBlock Text="Frame rate in the top right corner." FontSize="12" Foreground="{StaticResource Muted}"/>
+                  </StackPanel>
+                </CheckBox>
+                <TextBlock Text="Frame rate" FontSize="13" Margin="0,10,0,0"/>
+                <WrapPanel x:Name="FpsPanel">
+                  <RadioButton Content="30 FPS (original)" Tag="30" Style="{StaticResource Chip}" GroupName="Fps" Checked="OnVideoChip"/>
+                  <RadioButton Content="60 FPS" Tag="60" Style="{StaticResource Chip}" GroupName="Fps" Checked="OnVideoChip"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="RESOLUTION AND UPSCALING" Style="{StaticResource Eyebrow}"/>
+                <WrapPanel x:Name="ResPanel">
+                  <RadioButton Content="1x · 720p" Tag="1" Style="{StaticResource Chip}" GroupName="Res" Checked="OnVideoChip"/>
+                  <RadioButton Content="2x · 1440p" Tag="2" Style="{StaticResource Chip}" GroupName="Res" Checked="OnVideoChip"/>
+                  <RadioButton Content="3x · 2160p" Tag="3" Style="{StaticResource Chip}" GroupName="Res" Checked="OnVideoChip"/>
+                </WrapPanel>
+                <WrapPanel x:Name="UpPanel" Margin="0,6,0,0">
+                  <RadioButton Content="No upscaler" Tag="0" Style="{StaticResource Chip}" GroupName="Up" Checked="OnVideoChip"/>
+                  <RadioButton Content="AMD FSR 3.1" Tag="1" Style="{StaticResource Chip}" GroupName="Up" Checked="OnVideoChip"/>
+                  <RadioButton Content="Intel XeSS" Tag="2" Style="{StaticResource Chip}" GroupName="Up" Checked="OnVideoChip"/>
+                </WrapPanel>
+                <WrapPanel x:Name="QualPanel" Margin="0,6,0,0">
+                  <RadioButton Content="Native AA" Tag="0" Style="{StaticResource Chip}" GroupName="Qual" Checked="OnVideoChip"/>
+                  <RadioButton Content="Quality" Tag="1" Style="{StaticResource Chip}" GroupName="Qual" Checked="OnVideoChip"/>
+                  <RadioButton Content="Balanced" Tag="2" Style="{StaticResource Chip}" GroupName="Qual" Checked="OnVideoChip"/>
+                  <RadioButton Content="Performance" Tag="3" Style="{StaticResource Chip}" GroupName="Qual" Checked="OnVideoChip"/>
+                  <RadioButton Content="Ultra Perf." Tag="4" Style="{StaticResource Chip}" GroupName="Qual" Checked="OnVideoChip"/>
+                </WrapPanel>
+                <TextBlock Text="The resolution is the final image size. An upscaler renders below it and rebuilds the detail: for more FPS keep 1x and pick FSR or XeSS."
+                           FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Grid.Column="2">
+            <Border Style="{StaticResource Card}" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="LANGUAGE" Style="{StaticResource Eyebrow}"/>
+                <CheckBox x:Name="OptPtBr" Style="{StaticResource Switch}" Margin="0,2"
+                          Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                  <StackPanel>
+                    <TextBlock Text="Português do Brasil" FontSize="14"/>
+                    <TextBlock Text="Replaces the English text; voices stay in English. No need to change the game's language."
+                               FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </CheckBox>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="STARTUP" Style="{StaticResource Eyebrow}"/>
+                <CheckBox x:Name="OptPlayDirect" Style="{StaticResource Switch}" Margin="0,2"
+                          Checked="OnSettingChanged" Unchecked="OnSettingChanged">
+                  <StackPanel>
+                    <TextBlock Text="Start the game directly" FontSize="14"/>
+                    <TextBlock Text="The launcher, its shortcut and RecompLauncher's Play go straight to the game. Hold Shift while opening to see this window again."
+                               FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </CheckBox>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="SAVES" Style="{StaticResource Eyebrow}"/>
+                <WrapPanel x:Name="SavePanel">
+                  <RadioButton Content="Documents" Tag="documents" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+                  <RadioButton Content="Game folder" Tag="portable" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+                  <RadioButton x:Name="SaveCustomChip" Content="Custom…" Tag="custom" Style="{StaticResource Chip}" GroupName="Saves" Checked="OnSaveModeChanged"/>
+                </WrapPanel>
                 <TextBlock x:Name="SavePathText" FontSize="12" Foreground="{StaticResource Muted}"
-                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,260,0"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                           TextTrimming="CharacterEllipsis" Margin="0,8,0,0"/>
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                   <Button Content="Open folder" Style="{StaticResource GhostButton}" Padding="12,5" Click="OnOpenSaves"/>
                   <Button Content="Desktop shortcut" Style="{StaticResource GhostButton}" Padding="12,5"
                           Margin="8,0,0,0" Click="OnShortcut" ToolTip="Create a desktop shortcut to this launcher"/>
                 </StackPanel>
-              </Grid>
-            </StackPanel>
-          </Border>
-        </StackPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Grid>
 
         <!-- Controls -->
         <Grid x:Name="PageControls" Visibility="Collapsed" MaxWidth="820" Margin="0,0,0,14">
@@ -371,7 +410,7 @@
                         Checked="OnControlsChanged" Unchecked="OnControlsChanged">
                 <StackPanel>
                   <TextBlock Text="Keyboard and mouse" FontSize="14"/>
-                  <TextBlock Text="Play with the keys below. F2 (video menu) and F3/F4/F7 stay reserved."
+                  <TextBlock Text="Always on when no controller is connected. On: also alongside a controller. F2 (video menu) stays reserved."
                              FontSize="12" Foreground="{StaticResource Muted}"/>
                 </StackPanel>
               </CheckBox>

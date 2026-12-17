@@ -6,10 +6,10 @@ using System.Text.RegularExpressions;
 namespace Fable3Launcher;
 
 /// <summary>
-/// Recompiles the game on this machine, the same steps as build.cmd:
-///   1. unpack the project files and the SDK from the launcher payload;
-///   2. rexglue codegen: game\default.xex + fable_3_manifest.toml -> generated C++;
-///   3. cmake --preset win-amd64-release, then cmake --build (Ninja + clang).
+/// Recompiles the game on this machine:
+///   1. unpack the project files and the codegen tool from the launcher payload;
+///   2. rexglue codegen: game\default.xex + fable_3_manifest.toml -> generated\default (C++);
+///   3. cmake (Ninja + clang) configure and build of the native runtime + generated code -> fable3.exe.
 /// All output goes to recomp\build.log.
 /// </summary>
 public sealed class GameBuilder
@@ -34,9 +34,9 @@ public sealed class GameBuilder
         File.Delete(_layout.BuildStampPath);
         await using var log = new StreamWriter(_layout.BuildLogPath, append: false, Encoding.UTF8) { AutoFlush = true };
         _log = log;
-        Log($"Fable III Recompiled build, payload {Payload.Version}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        Log($"Fable III Recompiled native build, payload {Payload.Version}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
-        _progress("Preparing the project…", -1, "Unpacking the SDK and project files.");
+        _progress("Preparing the project…", -1, "Unpacking the codegen tool and project files.");
         await Task.Run(() =>
         {
             Payload.ExtractSdk(_layout.SdkDir);
@@ -46,26 +46,18 @@ public sealed class GameBuilder
 
         Dictionary<string, string> env = await Task.Run(CaptureBuildEnvironment, cancel);
         string cmake = _tools.CmakeExe!;
-        string sdk = _layout.SdkDir;
-        string presetArgs =
-            $"--preset {GameLayout.Preset} \"-DCMAKE_PREFIX_PATH={sdk}\" " +
-            $"\"-Drexglue_DIR={Path.Combine(sdk, "lib", "cmake", "rexglue")}\" " +
-            $"\"-DCMAKE_MAKE_PROGRAM={_tools.NinjaExe}\"";
 
-        if (!File.Exists(Path.Combine(_layout.SrcDir, "generated", "rexglue.cmake")))
-        {
-            _progress("Generating C++ from default.xex…", -1, "rexglue codegen");
-            await RunAsync(Path.Combine(sdk, "bin", "rexglue.exe"), "codegen fable_3_manifest.toml", env, cancel);
-        }
+        // rexglue keeps its own fingerprint of the inputs: an up-to-date generated\default is not rewritten.
+        _progress("Generating C++ from default.xex…", -1, "rexglue codegen (about 5 to 15 minutes)");
+        await RunAsync(Path.Combine(_layout.SdkDir, "bin", "rexglue.exe"), "codegen fable_3_manifest.toml", env, cancel);
 
         _progress("Configuring the build…", -1, "cmake");
-        await RunAsync(cmake, presetArgs, env, cancel);
-        if (!File.Exists(Path.Combine(_layout.SrcDir, "generated", "default", "sources.cmake")))
-        {
-            _progress("Generating C++ from default.xex…", -1, "rexglue codegen");
-            await RunAsync(cmake, $"--build \"{_layout.BuildDir}\" --target fable_3_codegen", env, cancel);
-            await RunAsync(cmake, $"\"{_layout.BuildDir}\"", env, cancel);
-        }
+        string clang = Path.Combine(_tools.ClangDir!, "clang.exe").Replace('\\', '/');
+        string clangxx = Path.Combine(_tools.ClangDir!, "clang++.exe").Replace('\\', '/');
+        await RunAsync(cmake,
+            $"-S . -B \"{_layout.BuildDir}\" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+            $"\"-DCMAKE_C_COMPILER={clang}\" \"-DCMAKE_CXX_COMPILER={clangxx}\" " +
+            $"\"-DCMAKE_MAKE_PROGRAM={_tools.NinjaExe!.Replace('\\', '/')}\"", env, cancel);
 
         int jobs = ParallelJobs();
         Log($"Compiling with {jobs} parallel jobs.");
@@ -81,9 +73,43 @@ public sealed class GameBuilder
         });
 
         if (!File.Exists(_layout.ExePath))
-            throw new InvalidOperationException("The build finished but fable_3.exe is missing. See recomp\\build.log.");
+            throw new InvalidOperationException("The build finished but fable3.exe is missing. See recomp\\build.log.");
+        CopyUpscalerRuntimes();
         File.WriteAllText(_layout.BuildStampPath, _layout.ExpectedBuildStamp());
+        RemoveLegacyBuild();
         Log($"Done in {started.Elapsed:h\\:mm\\:ss}.");
+    }
+
+    /// <summary>AMD FSR 3.1 and Intel XeSS DLLs next to fable3.exe (the build copies them too).</summary>
+    private void CopyUpscalerRuntimes()
+    {
+        foreach (string rel in new[] { @"thirdparty\fidelityfx\bin\amd_fidelityfx_loader_dx12.dll",
+                                       @"thirdparty\fidelityfx\bin\amd_fidelityfx_upscaler_dx12.dll",
+                                       @"thirdparty\xess\bin\libxess.dll" })
+        {
+            string from = Path.Combine(_layout.SrcDir, rel), to = Path.Combine(_layout.BuildDir, Path.GetFileName(rel));
+            if (File.Exists(from) && (!File.Exists(to) || new FileInfo(to).Length != new FileInfo(from).Length))
+                File.Copy(from, to, overwrite: true);
+        }
+    }
+
+    /// <summary>The build of the launchers before 0.8.5 (several GB) is no longer used.</summary>
+    private void RemoveLegacyBuild()
+    {
+        try
+        {
+            if (Directory.Exists(_layout.LegacyBuildDir))
+            {
+                Directory.Delete(_layout.LegacyBuildDir, true);
+                Log("Removed the old build folder (out\\build\\win-amd64-release).");
+            }
+            string oldStamp = Path.Combine(_layout.RecompDir, "build.stamp");
+            if (File.Exists(oldStamp)) File.Delete(oldStamp);
+        }
+        catch (Exception ex)
+        {
+            Log("Could not remove the old build folder: " + ex.Message);
+        }
     }
 
     /// <summary>The manifest names game\default.xex relative to the repository; point it at this install's game folder.</summary>

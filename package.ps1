@@ -8,8 +8,13 @@ param([string]$Sdk = "")
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $launcher = Join-Path $root "launcher"
-if ($Sdk) { & (Join-Path $launcher "build-launcher.cmd") $Sdk } else { & (Join-Path $launcher "build-launcher.cmd") }
-if ($LASTEXITCODE -ne 0) { throw "build-launcher.cmd failed" }
+if ($Sdk) { & (Join-Path $launcher "make-payload.ps1") -Sdk $Sdk } else { & (Join-Path $launcher "make-payload.ps1") }
+Push-Location (Join-Path $launcher "Fable3Launcher")
+dotnet publish -c Release -o (Join-Path $root "out\launcher") -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+$code = $LASTEXITCODE
+Pop-Location
+if ($code -ne 0) { throw "dotnet publish failed" }
 
 $csproj = [xml](Get-Content (Join-Path $launcher "Fable3Launcher\Fable3Launcher.csproj"))
 $version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version

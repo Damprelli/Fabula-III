@@ -10,60 +10,80 @@ namespace Fable3Launcher;
 /// <summary>
 /// The Brazilian Portuguese translation (translation\pt-br.json.gz, embedded as
 /// payload/ptbr.json.gz). It holds only the translated strings, keyed by string
-/// id: the game file is rebuilt on the player's PC from their own Russian text
-/// file (data\language\ru-ru\text\book.babel), whose slot it takes, so the game
-/// shows it with the language set to Russian. The original is kept and put back
-/// when the translation is turned off.
+/// id: the game's text files are rebuilt on the player's PC from their own disc.
+/// It goes into the English slot (data\language\en-uk\text\book.babel), so the game
+/// shows it with its default language, and also into the Russian slot (with the
+/// English fonts, which have every Portuguese accent), where launchers before 0.8.5
+/// put it: players who switched the game to Russian for it still see Portuguese.
+/// The originals are kept and put back when the translation is turned off.
 /// </summary>
 public static class Translation
 {
     private const string Resource = "payload/ptbr.json.gz";
 
+    /// <summary>Language slots that get the translation; the Russian one also gets the English fonts.</summary>
+    private static readonly (string Lang, bool Fonts)[] Slots = { ("en-uk", false), ("ru-ru", true) };
+
     public static bool IsAvailable =>
         Assembly.GetExecutingAssembly().GetManifestResourceInfo(Resource) != null;
 
-    private static string BookPath(GameLayout layout) =>
-        Path.Combine(layout.GameDir, "data", "language", "ru-ru", "text", "book.babel");
+    private static string BookPath(GameLayout layout, string lang) =>
+        Path.Combine(layout.GameDir, "data", "language", lang, "text", "book.babel");
 
     private static string Dir(GameLayout layout) => Path.Combine(layout.RecompDir, "translation");
-    private static string BackupPath(GameLayout layout) => Path.Combine(Dir(layout), "ru-ru_book.babel.original");
-    private static string StampPath(GameLayout layout) => Path.Combine(Dir(layout), "pt-br.stamp");
+    // Same backup names as the launchers before 0.8.5 for ru-ru (ru-ru_book.babel.original, ru-ru_fonts.original).
+    private static string BackupPath(GameLayout layout, string lang) => Path.Combine(Dir(layout), $"{lang}_book.babel.original");
+    private static string StampPath(GameLayout layout, string lang) => Path.Combine(Dir(layout), $"pt-br.{lang}.stamp");
 
-    /// <summary>Whether the game's Russian text file is the translated one this launcher makes.</summary>
-    public static bool IsInstalled(GameLayout layout)
+    private static bool IsInstalled(GameLayout layout, string lang)
     {
-        string book = BookPath(layout);
-        return File.Exists(book) && File.Exists(StampPath(layout)) &&
-               File.ReadAllText(StampPath(layout)).Trim() == Stamp(book);
+        string book = BookPath(layout, lang);
+        return File.Exists(book) && File.Exists(StampPath(layout, lang)) &&
+               File.ReadAllText(StampPath(layout, lang)).Trim() == Stamp(book);
     }
+
+    /// <summary>Whether the game's English text file is the translated one this launcher makes.</summary>
+    public static bool IsInstalled(GameLayout layout) => IsInstalled(layout, "en-uk");
 
     /// <summary>Puts the game's text in the wanted state; a no-op when it already is.</summary>
     public static void Apply(GameLayout layout, bool enabled, Action<string>? say = null)
     {
-        string book = BookPath(layout);
-        if (!File.Exists(book) || !IsAvailable) return;
-        bool installed = IsInstalled(layout);
-        if (enabled)
+        if (!IsAvailable) return;
+        // 0.6.x stamp of the Russian slot: its backups are reused, the slot is rebuilt with the current data.
+        string oldStamp = Path.Combine(Dir(layout), "pt-br.stamp");
+        if (File.Exists(oldStamp))
         {
-            // The stamp also holds the translation's hash, so a launcher with an
-            // updated translation rebuilds the file.
-            ApplyFonts(layout, true);
-            if (installed) return;
-            Directory.CreateDirectory(Dir(layout));
-            string backup = BackupPath(layout);
-            if (!File.Exists(backup)) File.Copy(book, backup);
-            string temp = book + ".new";
-            int count = Build(backup, temp);
-            File.Move(temp, book, overwrite: true);
-            File.WriteAllText(StampPath(layout), Stamp(book));
-            say?.Invoke($"Brazilian Portuguese translation installed ({count} strings).");
+            if (!enabled && File.Exists(BackupPath(layout, "ru-ru")) && File.Exists(BookPath(layout, "ru-ru")))
+                File.WriteAllText(StampPath(layout, "ru-ru"), Stamp(BookPath(layout, "ru-ru")));  // so it is restored below
+            File.Delete(oldStamp);
         }
-        else if (installed)
+        foreach ((string lang, bool fonts) in Slots)
         {
-            ApplyFonts(layout, false);
-            File.Copy(BackupPath(layout), book, overwrite: true);
-            File.Delete(StampPath(layout));
-            say?.Invoke("Brazilian Portuguese translation removed (original Russian text restored).");
+            string book = BookPath(layout, lang);
+            if (!File.Exists(book)) continue;
+            bool installed = IsInstalled(layout, lang);
+            if (enabled)
+            {
+                if (fonts) ApplyFonts(layout, true);
+                // The stamp also holds the translation's hash, so a launcher with an
+                // updated translation rebuilds the file.
+                if (installed) continue;
+                Directory.CreateDirectory(Dir(layout));
+                string backup = BackupPath(layout, lang);
+                if (!File.Exists(backup)) File.Copy(book, backup);
+                string temp = book + ".new";
+                int count = Build(backup, temp);
+                File.Move(temp, book, overwrite: true);
+                File.WriteAllText(StampPath(layout, lang), Stamp(book));
+                say?.Invoke($"Brazilian Portuguese translation installed in {lang} ({count} strings).");
+            }
+            else if (installed || File.Exists(StampPath(layout, lang)))
+            {
+                if (fonts) ApplyFonts(layout, false);
+                if (File.Exists(BackupPath(layout, lang))) File.Copy(BackupPath(layout, lang), book, overwrite: true);
+                File.Delete(StampPath(layout, lang));
+                say?.Invoke($"Brazilian Portuguese translation removed from {lang} (original text restored).");
+            }
         }
     }
 
@@ -71,8 +91,8 @@ public static class Translation
 
     /// <summary>
     /// The Russian fonts lack some Portuguese accented letters (e.g. the ê of "você"
-    /// is dropped), so while the translation is on the ru-ru fonts are the en-uk ones,
-    /// which have the full Latin set. The Russian originals are kept and restored.
+    /// is dropped), so while the translation is on the ru-ru fonts are the en-uk ones.
+    /// The Russian originals are kept and restored.
     /// </summary>
     private static void ApplyFonts(GameLayout layout, bool enabled)
     {

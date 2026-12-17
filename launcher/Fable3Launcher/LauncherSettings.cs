@@ -4,21 +4,22 @@ using System.Text.Json;
 namespace Fable3Launcher;
 
 /// <summary>
-/// Launcher options, stored in launcher_settings.json next to the launcher and
-/// passed to fable_3.exe as command-line flags (they override fable_3.toml).
+/// Launcher options, stored in launcher_settings.json next to the launcher. The video
+/// settings live in the game's own fable3.ini (GameIni); the controls are written to
+/// fable3_input.ini for the game when it starts.
 /// </summary>
 public sealed class LauncherSettings
 {
+    /// <summary>Display choices of the launchers before 0.8.5, the defaults for a new fable3.ini.</summary>
     public bool Fullscreen { get; set; } = true;
-    public bool ExclusiveFullscreen { get; set; }
     public bool VSync { get; set; } = true;
-    /// <summary>anisotropic_override: -1 game default, 0 off, 1..5 = 1x, 2x, 4x, 8x, 16x.</summary>
-    public int Anisotropic { get; set; } = -1;
+    /// <summary>Opening the launcher (or its shortcut, or RecompLauncher's Play) starts the game without the window.</summary>
+    public bool PlayDirect { get; set; }
     /// <summary>Where saves go: "documents" (Documents\fable_3), "portable" (saves\ next to the launcher) or "custom".</summary>
     public string SaveMode { get; set; } = "documents";
     public string? CustomSavePath { get; set; }
 
-    /// <summary>Brazilian Portuguese text in the Russian language slot (Translation.cs).</summary>
+    /// <summary>Brazilian Portuguese text in the English language slot (Translation.cs).</summary>
     public bool PtBrTranslation { get; set; }
 
     // ------------------------------------------------------------- controls
@@ -97,28 +98,25 @@ public sealed class LauncherSettings
         _ => DocumentsSaveRoot,
     };
 
-    public IEnumerable<string> ToArguments(GameLayout layout)
-    {
-        yield return $"--fullscreen={Bool(Fullscreen)}";
-        yield return $"--fullscreen_exclusive={Bool(Fullscreen && ExclusiveFullscreen)}";
-        yield return $"--vsync={Bool(VSync)}";
-        yield return $"--anisotropic_override={Anisotropic}";
-        if (SaveMode != "documents") yield return $"--user_data_root={SaveRoot(layout)}";
-        yield return $"--mnk_mode={Bool(KeyboardMouse)}";
-        if (KeyboardMouse)
-        {
-            yield return $"--mnk_mouse={Bool(MouseCamera)}";
-            yield return "--mnk_sensitivity=" +
-                         MouseSensitivity.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            // An empty value could make the command-line parser drop the arguments;
-            // "None" parses to no key.
-            foreach (Bind bind in Binds)
-            {
-                string value = BindValue(bind);
-                yield return $"--keybind_{bind.Key}={(value.Length == 0 ? "None" : value)}";
-            }
-        }
-    }
+    /// <summary>Saves outside Documents\fable_3: the game's NX_SAVEDIR (the title folder inside the save root).</summary>
+    public string? SaveDirOverride(GameLayout layout) =>
+        SaveMode == "documents" ? null : Path.Combine(SaveRoot(layout), "B13EBABEBABEBABE", "4D5308D6");
 
-    private static string Bool(bool value) => value ? "true" : "false";
+    /// <summary>fable3_input.ini: keyboard/mouse switch, mouse camera, sensitivity and every key binding.</summary>
+    public void WriteInputFile(GameLayout layout, bool? keyboardOverride = null)
+    {
+        var lines = new List<string>
+        {
+            $"mnk {((keyboardOverride ?? KeyboardMouse) ? 1 : 0)}",
+            $"mouse_camera {(MouseCamera ? 1 : 0)}",
+            "sensitivity " + MouseSensitivity.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+        };
+        foreach (Bind bind in Binds)
+        {
+            string value = BindValue(bind);
+            lines.Add($"{bind.Key} {(value.Length == 0 ? "None" : value)}");
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(layout.InputIniPath)!);
+        File.WriteAllLines(layout.InputIniPath, lines);
+    }
 }
